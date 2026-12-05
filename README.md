@@ -17,8 +17,10 @@ The full Windows ZIP is for NVIDIA GPUs and includes Python 3.10, PyTorch 2.10, 
 | `docs/` | Changelog, feature overview, and upstream documentation |
 | `notebooks/` | Kaggle, Google Colab, and Lightning AI Studio notebooks |
 
-## Upgrading from 2.3.0
+## Upgrading to 3.0.0
 
-Install the full 2.4.0 ZIP in a new folder. The 2.3.0 updater uses the previous folder layout. Keep your existing installation as a backup while transferring your models and training data.
+1. Close your current installation and extract the [full 3.0.0 Windows ZIP](https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/releases/3.0.0/ILARIA_RVC-3.0.0.zip?download=true) into a new folder.
+2. Copy your model folders into `models/`, keeping each `.pth` and its matching `.index` together. If you want to carry over datasets and training checkpoints, copy their folders into `app/datasets/` and `app/logs/` respectively.
+3. Launch `Ilaria RVC.exe` from the new folder. Keep your previous installation as a backup until you have checked your models and training data.
 
-[Download the Windows ZIP](https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/releases/2.4.0/ILARIA_RVC-2.4.0.zip?download=true) · [Changelog](docs/CHANGELOG.md) · [License](LICENSE.md) · [Contributing](CONTRIBUTING.md) · [Upstream license](docs/upstream/LICENSE) · [Third-party notices](docs/upstream/THIRD-PARTY-NOTICES.txt)
+[Download the Windows ZIP](https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/releases/3.0.0/ILARIA_RVC-3.0.0.zip?download=true) · [Changelog](docs/CHANGELOG.md) · [License](LICENSE.md) · [Contributing](CONTRIBUTING.md) · [Upstream license](docs/upstream/LICENSE) · [Third-party notices](docs/upstream/THIRD-PARTY-NOTICES.txt)
