@@ -31,9 +31,10 @@ _ilaria_install_root = _IlariaBootstrapPath(__file__).resolve().parents[1]
 _ilaria_sys.path.insert(0, str(_ilaria_install_root / "ilaria"))
 _ilaria_sys.path.append(str(_ilaria_install_root))
 import torch
+from infer.lib.infer_pack.weight_norm import weight_norm
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
-from torch.nn.utils import spectral_norm, weight_norm
+from torch.nn.utils import spectral_norm
 
 from infer.lib.infer_pack.commons import get_padding
 from infer.lib.infer_pack.modules import LRELU_SLOPE

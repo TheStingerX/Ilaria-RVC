@@ -20,6 +20,7 @@ from pathlib import Path
 import re
 import subprocess
 import struct
+import threading
 import sys
 import time
 import unicodedata
@@ -336,18 +337,29 @@ def deliver(payload):
     if event not in ("completed", "error", "test"):
         return False
     sound_ok = desktop_ok = False
-    if payload.get("sound") is True:
+    def play_sound():
+        nonlocal sound_ok
         try:
             _play_sound(event)
             sound_ok = True
         except Exception:
             pass
+
+    sound_worker = None
+    if payload.get("sound") is True:
+        if payload.get("desktop") is True:
+            sound_worker = threading.Thread(target=play_sound, name="Ilaria notification sound")
+            sound_worker.start()
+        else:
+            play_sound()
     if payload.get("desktop") is True:
         try:
             desktop_ok = bool(_show_desktop(payload.get("title", "Ilaria RVC"), payload.get("body", ""), event,
                                              icon_path=payload.get("icon_path")))
         except Exception:
             pass
+    if sound_worker is not None:
+        sound_worker.join()
     return sound_ok or desktop_ok
 
 

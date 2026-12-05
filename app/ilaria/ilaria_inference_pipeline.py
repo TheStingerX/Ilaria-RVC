@@ -38,6 +38,7 @@ def _get_rmvpe(device, is_half):
     key = (path, str(device), bool(is_half))
     with _rmvpe_lock:
         if _rmvpe_cached is None or _rmvpe_cached[0] != key:
+            logger.info("Loading RMVPE model from %s on %s", path, device)
             model = RMVPE(path, is_half=is_half, device=device)
             configure_rmvpe(model.model, BiGRU)
             _rmvpe_cached = key, model

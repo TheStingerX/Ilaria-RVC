@@ -22,3 +22,6 @@ __pycache__/
 /app/assets/pretrained_custom/
 /app/assets/tts/kokoro/
 /app/assets/tts/.kokoro-*/
+
+/app/desktop/dependencies/
+/app/desktop/logs/

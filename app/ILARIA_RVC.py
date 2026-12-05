@@ -1273,8 +1273,19 @@ def convert_model_weights(upload, output_format="Auto", installed_model=None):
             return
         upload = SimpleNamespace(name=str(source), orig_name=source.name)
 
-    for status, result in convert_model_file(upload, pathlib.Path(now_dir) / "TEMP" / "weight-conversions", output_format):
-        yield status, result, result
+    files = upload if isinstance(upload, list) else [upload]
+    results = []
+    failures = []
+    for index, file in enumerate(files, 1):
+        for status, result in convert_model_file(file, pathlib.Path(now_dir) / "TEMP" / "weight-conversions", output_format):
+            if result:
+                results.append(result)
+            yield f"[{index}/{len(files)}] {status}", results or None, results[-1] if results else None
+        if not result:
+            failures.append(status)
+    if len(files) > 1:
+        summary = f"Converted {len(results)}/{len(files)} files."
+        yield "\n".join([summary, *failures]), results or None, results[-1] if results else None
 
 
 def install_converted_model(result):
@@ -2594,7 +2605,7 @@ TUTORIAL_SECTIONS = (
     ('4. CPU Threads and every training pitch extractor',
      "**CPU Threads \u2014 default `8`, range `1\u201312`.** This controls worker processes for data preparation and CPU pitch extraction. It is not the neural network's GPU batch size and does not set every CPU thread used by every library. More workers can increase CPU/RAM use and are not always faster. Reduce the value if preparation overloads your computer.\n\n**Pitch Extraction \u2014 default `rmvpe`.** The extractor measures how the recorded pitch changes over time. It does not choose the target voice. In this build:\n\n| Option | What it does here |\n| --- | --- |\n| `pm` | Uses the Parselmouth pitch estimator on CPU. An alternative to compare on the same recording. |\n| `harvest` | Uses WORLD Harvest on CPU. Another pitch estimation method; the results and processing time can differ from RMVPE. |\n| `dio` | Uses WORLD DIO on CPU. Another available CPU method. |\n| `rmvpe` | Uses the RMVPE neural pitch extractor **on CPU in the training extraction script**. This is the default. |\n| `rmvpe_gpu` | Runs RMVPE through the separate GPU extraction route. It exposes the RMVPE GPU process field below. |\n\nYou can compare methods by listening to resulting conversions, but keep a single experiment's prepared files consistent. **CREPE is an inference option in this build, not a training option.** **FCPE** (Fast Context-based Pitch Estimation) is available in Training and Inference. It uses CPU for dataset extraction and CUDA for inference when available.\n\n**RMVPE GPU process field.** It appears when Pitch Guidance is enabled and `rmvpe_gpu` is selected on a supported setup. `0` runs one extraction process on GPU 0. `0-0` runs two processes on GPU 0. `0-0-2` runs two on GPU 0 and one on GPU 2. Repeating a number creates more processes; it does not create more physical GPUs and can use more VRAM.\n\n**CPU RMVPE versus GPU RMVPE:** changing this affects the preparation stage. It does not directly reduce the number of neural-network training epochs."),
     ('5. GPU selection, Batch Size, and Cache data to GPU',
-     "**GPU Information** shows detected cards and their numerical IDs. The IDs begin at `0`. A computer with one detected NVIDIA GPU normally uses `0`.\n\n**GPU ID's ex: 0-2 Uses GPU's 0 & 2** selects the cards used for audio feature extraction. **Enter cards to be used EX: 0-1** selects cards for `.pth` training. These are separate fields. Use `0` in both for a one-GPU setup. `0-2` means GPU 0 and GPU 2; it does not mean all IDs between them. Only enter IDs that actually exist in GPU Information.\n\n**Batch Size \u2014 default `8`, range `1\u201316`.** This is the number of prepared audio examples processed together per training batch, per GPU in this trainer. Larger batches use more VRAM. Smaller batches usually require more steps to cover the same dataset. Increasing the batch size does not guarantee better quality or faster epochs.\n\nIf you see **CUDA out of memory**, lower Batch Size, for example from `8` to `4`, and leave Cache data to GPU disabled. Unload an inference model if one is occupying VRAM. A failed run is not a completed model.\n\n**Cache data to GPU \u2014 default `No`.** `Yes` stores prepared training batches in GPU memory to reduce repeated data transfer. This can help when the dataset fits, but it needs additional VRAM. The first epoch may include cache setup and take longer. Leave it at `No` if you are unsure or memory is limited.\n\nThere is no universal fastest combination: dataset length, chunk count, GPU memory, batch size, and caching all matter. Compare several epochs after startup using the same dataset and settings."),
+     "**GPU Information** shows detected cards and their numerical IDs. The IDs begin at `0`. A computer with one detected NVIDIA GPU normally uses `0`.\n\n**GPU ID's ex: 0-2 Uses GPU's 0 & 2** selects the cards used for audio feature extraction. **Enter cards to be used EX: 0-1** selects cards for `.pth` training. These are separate fields. Use `0` in both for a one-GPU setup. `0-2` means GPU 0 and GPU 2; it does not mean all IDs between them. Only enter IDs that actually exist in GPU Information.\n\n**Batch Size \u2014 default `8`, range `1\u201364`.** This is the number of prepared audio examples processed together per training batch, per GPU in this trainer. Larger batches use more VRAM. Smaller batches usually require more steps to cover the same dataset. Increasing the batch size does not guarantee better quality or faster epochs.\n\nIf you see **CUDA out of memory**, lower Batch Size, for example from `8` to `4`, and leave Cache data to GPU disabled. Unload an inference model if one is occupying VRAM. A failed run is not a completed model.\n\n**Cache data to GPU \u2014 default `No`.** `Yes` stores prepared training batches in GPU memory to reduce repeated data transfer. This can help when the dataset fits, but it needs additional VRAM. The first epoch may include cache setup and take longer. Leave it at `No` if you are unsure or memory is limited.\n\nThere is no universal fastest combination: dataset length, chunk count, GPU memory, batch size, and caching all matter. Compare several epochs after startup using the same dataset and settings."),
     ('6. Epochs, cumulative steps, checkpoints, and pretrained files',
      '**Total Epochs \u2014 default `300`, range `2\u20131000`.** One epoch is one full pass through the prepared training dataset. This is the target epoch number, not an amount of extra epochs to append to an existing run. More epochs take more time and do not automatically improve the voice. Listen to test outputs when deciding whether a model needs further training.\n\n**Total Steps** counts training batches completed across epochs. It is cumulative: if each epoch has 53 batches, the total is 53 after epoch 1, 106 after epoch 2, and 159 after epoch 3. Batch size and the amount of prepared data affect this count. On resume, this trainer reconstructs the starting count from the saved epoch and the current number of batches, so changing the dataset or batch size can change its interpretation.\n\n**Save frequency \u2014 default `100`, range `1\u20131000`.** This saves full training checkpoints at that epoch interval. With the defaults of 300 target epochs and a save frequency of 300, the interval checkpoint is saved at epoch 300 and the inference model is exported at normal completion. Choose a smaller save frequency if you want recovery checkpoints earlier in the run. A long interval means more work can be lost if the run is interrupted before the next checkpoint. This setting is not a timer measured in seconds.\n\n**Save last ckpt as final Model \u2014 default `Yes`.** Despite its label, this controls whether the interval training checkpoints overwrite the same `G_2333333.pth` and `D_2333333.pth` files. `Yes` keeps the latest pair at the fixed filenames. `No` keeps differently numbered interval checkpoints, using more disk space. Both settings still export the final inference model when training finishes normally.\n\n**Create model at save frequency \u2014 default `No`.** `Yes` also exports a smaller inference-ready `.pth` model at each save interval, so you can compare intermediate results. `No` skips those intermediate inference exports; the normal final export still happens. An inference model is different from a full G/D training checkpoint.\n\n**Pretrained model (G + D).** One dropdown selects the starting Generator and Discriminator weights together. The generator learns to produce output; the discriminator supplies training feedback. Auto resolves the original pair for the current sample rate, pitch guidance and RVC version. Installed custom pairs are selected as one entry; Pretrained Log confirms both files. None explicitly trains from scratch. Download pretrained pairs in Other or place both files together under assets/pretrained_custom/<name>, then refresh this dropdown. Finished inference voice models belong in models and are selected in Inference, not here.\n\n**Continuing an interrupted run.** Keep the same Model Name, prepared data and compatible training settings. Managed checkpoints restore cumulative steps, optimizers and the saved epoch/batch position. Existing checkpoints take priority over new pretrain selection; changing this dropdown does not reset a saved model. Use a new Model Name for a fresh model. An exported inference .pth alone does not contain the full resumable state.'),
     ('7. What the four actions and their percentages mean',
@@ -3356,7 +3367,7 @@ with gr.Blocks(title="♡  ILARIA RVC ♡", css=ILARIARVC_CSS, analytics_enabled
                     training_total_steps = gr.Slider(minimum=1, maximum=1000000, step=1, label="Total Steps", value=10000, visible=False, interactive=True)
                     batch_size12 = gr.Slider(
                         minimum=1,
-                        maximum=16,
+                        maximum=64,
                         step=1,
                         label=i18n("Batch Size"),
                         value=default_batch_size,
@@ -3995,7 +4006,7 @@ with gr.Blocks(title="♡  ILARIA RVC ♡", css=ILARIARVC_CSS, analytics_enabled
             with gr.Accordion("Convert model weights", open=False, elem_id="weight-converter"):
                 gr.Markdown(
                     "Select an installed model or drop a **.pth**, **.safetensors** or **.onnx** file, "
-                    "then choose the output format. "
+                    "then choose the output format. For multiple files, Move .pth applies to the last successful result. "
                     "ONNX export supports HiFi-GAN voices with Pitch Guidance. It embeds the original .pth "
                     "for exact restoration and increases the download size. Imported ONNX files need "
                     "that embedded checkpoint to convert back.",
@@ -4007,11 +4018,11 @@ with gr.Blocks(title="♡  ILARIA RVC ♡", css=ILARIARVC_CSS, analytics_enabled
                     refresh_weights = gr.Button("Refresh model list", variant="secondary")
                 refresh_weights.click(refresh_weight_models, [weights_model], [weights_model],
                                       queue=False, show_progress=False)
-                weights_input = gr.File(label="Choose or drop a .pth, .safetensors or .onnx file")
+                weights_input = gr.File(label="Choose or drop .pth, .safetensors or .onnx files", file_count="multiple")
                 weights_format = gr.Radio(["Auto", "PTH", "Safetensors", "ONNX"], value="Auto", label="Output format")
                 weights_button = gr.Button("Convert weights", variant="primary")
                 weights_log = gr.Textbox(label="Conversion Log", interactive=False)
-                weights_output = gr.File(label="Download converted weights", interactive=False)
+                weights_output = gr.File(label="Download converted weights", file_count="multiple", interactive=False)
                 converted_path = gr.State()
                 move_weights = gr.Button("Move .pth to models", variant="primary")
                 weights_button.click(update_operation_gate.track(convert_model_weights, "model weight conversion"), [weights_input, weights_format, weights_model], [weights_log, weights_output, converted_path],

@@ -312,3 +312,28 @@ Update from Ilaria RVC 2.4.4 in **Other → Update Ilaria RVC**. The converter d
 - Added ONNX export for pitch-guided RVC HiFi-GAN models and exact .pth restoration from ONNX files created by Ilaria RVC.
 - Added an installed-model selector to Convert model weights.
 - Added 49 entries from the pretrained documentation, with download-only and compatibility notes where applicable.
+
+## 3.0.0
+
+### Desktop app
+- Added a native Windows desktop app with dedicated Training, Inference, TTS, Models, Audio Analyzer, Training Dashboard, and System pages. The classic Web UI is available from the launchers in `app/`.
+- Press F11 to enter or leave full screen. Switches respond across their full surface and animate when toggled. Checked boxes show a tick.
+- Opening a second EXE shows an animated dialog with Close current session, Restart Ilaria RVC, and OK. Active training still prompts before the app closes.
+- The System console shows startup and model-loading details, preprocessing and feature extraction output, and a single timestamp per line. Index selection is explicit. Copy Log confirms when text reaches the clipboard.
+
+### Training
+- Batch Size defaults to 8 and supports up to 64 per GPU.
+- Experimental EMA is available for step-based training and is off by default. When enabled, previews and exports use averaged generator weights, and checkpoints preserve EMA for resuming.
+- Selecting 44.1 kHz enables RefineGAN with pitch guidance. The sample rate and vocoder stay compatible when either selection changes.
+- Training precision can be selected directly, with Automatic based on the selected GPUs. The GPU panel lists detected devices, and Notifications has its own training tab.
+- Desktop alerts are sent while the completion sound plays.
+
+### Model tools and compatibility
+- Convert multiple local weight files in one operation. In the desktop app, save all results or move converted PTH files into the model library.
+- Migrated weight normalization in the RVC code while preserving existing checkpoint keys. The bundled Windows runtime also updates the Fairseq call used when loading HuBERT.
+
+### Windows download
+
+[Download Ilaria RVC 3.0.0 with the NVIDIA runtime](https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/releases/3.0.0/ILARIA_RVC-3.0.0.zip?download=true) (5.14 GB).
+
+Extract the ZIP to a new folder and run `Ilaria RVC.exe`. To use the classic Web UI, open `app/ILARIA_RVC.bat` or `app/ILARIA_RVC_LOGS.bat`. The package includes Python 3.10, PyTorch 2.10, CUDA 12.8, and the base training assets. To bring over your existing voices, copy their model folders from your previous installation into `models/`.

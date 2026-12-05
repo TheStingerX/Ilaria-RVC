@@ -193,21 +193,24 @@ def convert_model_file(upload, output_root, output_format="Auto"):
 
 
 
-def move_converted_model(result, output_root, models_root):
+def move_converted_model(result, output_root, models_root, *, allow_other_formats=False):
     """Install a converted voice without replacing an existing model."""
     if not result:
         return "Convert a voice to .pth first."
     try:
         source = Path(result).resolve(strict=True)
-        if not source.is_relative_to(Path(output_root).resolve()) or source.suffix.lower() != ".pth":
-            return "Only a converted .pth voice can be moved to models."
-        import torch
+        suffix = source.suffix.lower()
+        allowed = {".pth", ".onnx", ".safetensors"} if allow_other_formats else {".pth"}
+        if not source.is_relative_to(Path(output_root).resolve()) or suffix not in allowed:
+            return "Select a supported converted file."
+        if suffix == ".pth":
+            import torch
 
-        checkpoint = torch.load(source, map_location="cpu", weights_only=True)
-        if not (isinstance(checkpoint, dict) and isinstance(checkpoint.get("config"), list)
-                and len(checkpoint["config"]) >= 3 and isinstance(checkpoint.get("weight"), dict)
-                and "emb_g.weight" in checkpoint["weight"]):
-            return "This .pth contains only weights or is missing required RVC data."
+            checkpoint = torch.load(source, map_location="cpu", weights_only=True)
+            if not (isinstance(checkpoint, dict) and isinstance(checkpoint.get("config"), list)
+                    and len(checkpoint["config"]) >= 3 and isinstance(checkpoint.get("weight"), dict)
+                    and "emb_g.weight" in checkpoint["weight"]):
+                return "This .pth contains only weights or is missing required RVC data."
         destination = Path(models_root) / source.name
         try:
             with destination.open("xb") as output:
@@ -221,7 +224,8 @@ def move_converted_model(result, output_root, models_root):
         except FileExistsError:
             return f"A model named {destination.name} already exists."
         source.unlink()
-        return f"Moved to models: {destination.name}. Click Refresh in Inference."
+        detail = "Click Refresh in Inference." if suffix == ".pth" else "Saved for storage. Inference uses .pth models."
+        return f"Moved to models: {destination.name}. {detail}"
     except FileNotFoundError:
         return "The converted file is no longer available. Convert it again."
     except Exception as error:

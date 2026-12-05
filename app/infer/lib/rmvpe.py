@@ -1,3 +1,4 @@
+from copy import deepcopy
 from io import BytesIO
 import os
 from typing import List, Optional, Tuple
@@ -171,15 +172,22 @@ class BiGRU(nn.Module):
         )
 
     def forward(self, x):
+        x = x.contiguous()
         if torch.jit.is_scripting():
-            return self.gru(x.contiguous())[0]
+            return self.gru(x)[0]
         return self._forward_with_fallback(x)
 
     @torch.jit.unused
     def _forward_with_fallback(self, x):
-        from ilaria.ilaria_rmvpe_gru import run_gru
-
-        return run_gru(self.gru, x)
+        try:
+            return self.gru(x)[0]
+        except RuntimeError as error:
+            if not x.is_cuda or "CUDNN_STATUS_NOT_SUPPORTED" not in str(error):
+                raise
+        # Keep the cached CUDA model intact and avoid changing global cuDNN settings.
+        cpu_gru = deepcopy(self.gru).to(device="cpu", dtype=torch.float32)
+        output = cpu_gru(x.to(device="cpu", dtype=torch.float32))[0]
+        return output.to(device=x.device, dtype=x.dtype)
 
 
 class ConvBlockRes(nn.Module):

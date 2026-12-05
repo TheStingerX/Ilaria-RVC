@@ -35,11 +35,12 @@ _ilaria_sys.path.insert(0, str(_ilaria_install_root / "ilaria"))
 _ilaria_sys.path.append(str(_ilaria_install_root))
 import numpy as np
 import torch
+from infer.lib.infer_pack.weight_norm import remove_weight_norm, weight_norm
 import torchaudio
 from torch import nn
 from torch.nn import functional as F
-from torch.nn.utils import weight_norm
-from torch.nn.utils import remove_weight_norm
+
+
 from torch.utils.checkpoint import checkpoint
 
 from infer.lib.infer_pack.commons import init_weights, get_padding
@@ -480,5 +481,5 @@ class RefineGANGenerator(nn.Module):
 
     def remove_weight_norm(self):
         for module in self.modules():
-            if isinstance(module, (nn.Conv1d, nn.ConvTranspose1d)) and hasattr(module, "weight_g"):
+            if isinstance(module, (nn.Conv1d, nn.ConvTranspose1d)):
                 remove_weight_norm(module)

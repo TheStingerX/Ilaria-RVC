@@ -99,7 +99,7 @@ def prepare_refinegan_mute(root):
 
 
 def weights_for_runtime(weights):
-    """Translate newer Applio parametrization names to legacy PyTorch 2.0 names."""
+    """Normalize alternate checkpoint keys to the RVC weight_g/weight_v format."""
     result = {}
     for key, value in weights.items():
         key = key.replace('.parametrizations.weight.original0', '.weight_g')

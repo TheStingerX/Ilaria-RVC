@@ -127,9 +127,52 @@ def _remove_generation(root, generation):
             shutil.rmtree(str(target))
 
 
+class GeneratorEMA:
+    """Maintain inference weights on the exporting rank, without optimizer state."""
+
+    decay = 0.999
+
+    def __init__(self, generator, saved=None):
+        live = {
+            key: value for key, value in _model(generator).state_dict().items()
+            if "enc_q" not in key
+        }
+        self.weights = {key: value.clone() for key, value in live.items()}
+        float_keys = [key for key, value in live.items() if value.is_floating_point()]
+        self.live_floats = [live[key] for key in float_keys]
+        self.average_floats = [self.weights[key] for key in float_keys]
+        self.buffers = [(self.weights[key], value) for key, value in live.items()
+                        if not value.is_floating_point()]
+        self.updates = 0
+        if saved is not None:
+            weights = saved["weights"]
+            if weights.keys() != self.weights.keys() or any(
+                weights[key].shape != value.shape for key, value in self.weights.items()
+            ):
+                raise ValueError("Saved EMA weights do not match the generator.")
+            updates = saved["updates"]
+            if type(updates) is not int or updates < 0:
+                raise ValueError("Invalid saved EMA update count.")
+            for key, value in self.weights.items():
+                value.copy_(weights[key])
+            self.updates = updates
+
+    @torch.no_grad()
+    def update(self, _optimizer, _args, _kwargs):
+        self.updates += 1
+        # Normalize the weighted average during startup, including its first update.
+        weight = (1 - self.decay) / (1 - self.decay ** self.updates)
+        torch._foreach_lerp_(self.average_floats, self.live_floats, weight)
+        for average, current in self.buffers:
+            average.copy_(current)
+
+    def state_dict(self):
+        return {"updates": self.updates, "weights": self.weights}
+
+
 def save_training_state(model_dir, nets, optims, schedulers, scaler,
                         completed_epoch, global_step, rng_states, signature,
-                        keep_latest=True, batch_offset=0):
+                        keep_latest=True, batch_offset=0, generator_ema=None):
     """Commit all three files together; a failed save leaves the old pair usable."""
     if int(completed_epoch) < 0 or int(global_step) < 0 or int(batch_offset) < 0:
         raise ValueError("Epoch and step counts must not be negative.")
@@ -156,6 +199,7 @@ def save_training_state(model_dir, nets, optims, schedulers, scaler,
             "batch_offset": int(batch_offset),
             "schedulers": [scheduler.state_dict() for scheduler in schedulers],
             "scaler": scaler.state_dict(), "rng_states": rng_states,
+            **({"generator_ema": generator_ema.state_dict()} if generator_ema is not None else {}),
         })
         manifest = {"schema": 1, "generation": generation,
                     "completed_epoch": int(completed_epoch), "global_step": int(global_step),

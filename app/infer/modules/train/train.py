@@ -22,7 +22,7 @@ from infer.lib.train.training_performance import configure_training_process
 from ilaria_training_state import (
     training_signature, has_training_state, load_training_state,
     restore_runtime_state, epoch_stop_requested, gather_rng_states,
-    save_training_state, share_boundary_error, distributed,
+    save_training_state, share_boundary_error, distributed, GeneratorEMA,
 )
 from ilaria_training_preview import TrainingPreview
 from ilaria_training_targets import step_target, target_epoch_limit, StepETA
@@ -333,6 +333,20 @@ def run(
     scaler = GradScaler(enabled=precision == "FP16")
     if saved_state is not None:
         restore_runtime_state(saved_state, [scheduler_g, scheduler_d], scaler, rank)
+    generator_ema = None
+    ema_state = saved_state.pop("generator_ema", None) if saved_state is not None else None
+    if target_steps is not None and getattr(hps.train, "generator_ema", False) is True:
+        init_error = None
+        if rank == 0:
+            try:
+                generator_ema = GeneratorEMA(net_g, ema_state)
+                optim_g.register_step_post_hook(generator_ema.update)
+                logger.info("Generator EMA enabled (experimental, decay %.3f; %d updates restored).",
+                            generator_ema.decay, generator_ema.updates)
+            except Exception as error:
+                init_error = "Could not initialize generator EMA: " + str(error)
+        share_boundary_error(init_error, rank)
+    del ema_state
     hps.resume_epoch = epoch_str
     hps.resume_batch_offset = saved_state.get("batch_offset", 0) if saved_state else 0
     if hps.resume_batch_offset and hps.if_cache_data_in_gpu:
@@ -363,6 +377,7 @@ def run(
                 cache,
                 epoch_eta=epoch_eta,
                 preview=preview,
+                generator_ema=generator_ema,
                 signature=signature,
             )
         else:
@@ -392,7 +407,7 @@ def run(
 
 
 def train_and_evaluate(
-    rank, epoch, hps, nets, optims, schedulers, scaler, loaders, logger, writers, cache, epoch_eta=None, preview=None, signature=None
+    rank, epoch, hps, nets, optims, schedulers, scaler, loaders, logger, writers, cache, epoch_eta=None, preview=None, signature=None, generator_ema=None
 ):
     precision = config_precision(hps.train)
     amp_dtype = torch.bfloat16 if precision == "BF16" else torch.float16
@@ -710,13 +725,16 @@ def train_and_evaluate(
                 save_training_state(hps.model_dir, [net_g, net_d], [optim_g, optim_d],
                                     [scheduler_g, scheduler_d], scaler, completed_epoch,
                                     global_step, rng_states, signature,
-                                    keep_latest=bool(hps.if_latest), batch_offset=batch_offset)
+                                    keep_latest=bool(hps.if_latest), batch_offset=batch_offset,
+                                    generator_ema=generator_ema)
             except Exception as error:
                 save_error = str(error)
         share_boundary_error(save_error, rank)
     if epoch % hps.save_every_epoch == 0 and rank == 0 and not partial_epoch:
         if rank == 0 and hps.save_every_weights == "1":
-            if hasattr(net_g, "module"):
+            if generator_ema is not None:
+                ckpt = generator_ema.weights
+            elif hasattr(net_g, "module"):
                 ckpt = net_g.module.state_dict()
             else:
                 ckpt = net_g.state_dict()
@@ -739,7 +757,8 @@ def train_and_evaluate(
 
     if rank == 0:
         if preview is not None and not stopping and not partial_epoch:
-            preview.on_epoch(epoch, global_step, net_g)
+            preview.on_epoch(epoch, global_step, net_g,
+                             weights=generator_ema.weights if generator_ema is not None else None)
     # A preview can take time. A Stop clicked while it is being rendered still
     # belongs to this boundary and must not trigger another complete epoch.
     after_preview_stop = epoch_stop_requested(hps.model_dir, rank)
@@ -751,7 +770,8 @@ def train_and_evaluate(
                 save_training_state(hps.model_dir, [net_g, net_d], [optim_g, optim_d],
                                     [scheduler_g, scheduler_d], scaler, completed_epoch,
                                     global_step, rng_states, signature,
-                                    keep_latest=bool(hps.if_latest), batch_offset=batch_offset)
+                                    keep_latest=bool(hps.if_latest), batch_offset=batch_offset,
+                                    generator_ema=generator_ema)
             except Exception as error:
                 save_error = str(error)
         share_boundary_error(save_error, rank)
@@ -770,7 +790,10 @@ def train_and_evaluate(
         final_error = None
         if rank == 0:
             try:
-                ckpt = net_g.module.state_dict() if hasattr(net_g, "module") else net_g.state_dict()
+                if generator_ema is not None:
+                    ckpt = generator_ema.weights
+                else:
+                    ckpt = net_g.module.state_dict() if hasattr(net_g, "module") else net_g.state_dict()
                 final_result = savee(ckpt, hps.sample_rate, hps.if_f0, hps.name,
                                      completed_epoch, hps.version, hps)
                 if final_result != "Success.":

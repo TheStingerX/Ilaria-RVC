@@ -158,12 +158,13 @@ def latest_preview(experiment_dir, epoch=None):
     return status, str(directory / selected["file"]), choices
 
 
-def _export_snapshot(net_g, hps, path):
+def _export_snapshot(net_g, hps, path, weights=None):
     """Build the normal RVC inference format without changing trainer tensors."""
     import torch
     model = net_g.module if hasattr(net_g, "module") else net_g
+    source_weights = model.state_dict() if weights is None else weights
     weights = {key: value.detach().to(device="cpu", dtype=torch.float32).clone()
-               for key, value in model.state_dict().items() if "enc_q" not in key}
+               for key, value in source_weights.items() if "enc_q" not in key}
     checkpoint = {
         "weight": weights,
         "config": [hps.data.filter_length // 2 + 1, 32, hps.model.inter_channels,
@@ -199,7 +200,7 @@ class TrainingPreview:
         if self.logger:
             self.logger.info(text)
 
-    def on_epoch(self, epoch, global_step, net_g):
+    def on_epoch(self, epoch, global_step, net_g, weights=None):
         """Run at an epoch boundary on rank zero; optional failures are nonfatal."""
         if not self.options.get("enabled"):
             return None
@@ -213,7 +214,7 @@ class TrainingPreview:
             self._status("Generating preview for epoch %s on CPU; training continues after conversion." % epoch)
             with tempfile.NamedTemporaryFile(dir=str(self.directory), suffix=".pth", delete=False) as stream:
                 snapshot = Path(stream.name)
-            _export_snapshot(net_g, self.hps, snapshot)
+            _export_snapshot(net_g, self.hps, snapshot, weights=weights)
             name = "epoch_%06d_steps_%012d.wav" % (epoch, global_step)
             output = self.directory / name
             job_path = snapshot.with_suffix(".json")

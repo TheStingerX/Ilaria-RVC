@@ -107,7 +107,10 @@ class VC:
         last_speaker = max(0, self.cpt["config"][-3] - 1)
         speaker = {"visible": True, "maximum": last_speaker, "value": 0, "__type__": "update"}
         index = {"value": get_index_path_from_model(sid) if find_index else "", "__type__": "update"}
-        logger.info("Select index: " + index["value"])
+        if find_index and index["value"]:
+            logger.info("Index selected: %s", os.path.basename(index["value"]))
+        elif find_index:
+            logger.info("No index selected.")
 
         return (
             (

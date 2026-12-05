@@ -27,7 +27,8 @@ from typing import Optional
 
 import numpy as np
 import torch
-from torch.nn.utils import remove_weight_norm, weight_norm
+from infer.lib.infer_pack.weight_norm import remove_weight_norm, weight_norm
+
 from torch.utils.checkpoint import checkpoint
 
 LRELU_SLOPE = 0.1
