@@ -219,7 +219,9 @@ class SystemPage(QWidget):
         self.tabs.addTab(w, "Console && Log")
 
     def on_backend_ready(self, summary: dict) -> None:
-        set_badge(self.version_badge, f"v{summary.get('version', '2.5.1')}", "badgeOk")
+        version = summary.get("version")
+        set_badge(self.version_badge, f"v{version}" if version else "Version unavailable",
+                  "badgeOk" if version else "badgeWarn")
         try:
             self._release_history = self.backend.get_release_history()
             self.rel_combo.clear()

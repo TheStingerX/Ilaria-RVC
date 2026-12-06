@@ -35,7 +35,7 @@ from importlib.metadata import PackageNotFoundError, version as package_version
 import zipfile
 
 CURRENT_VERSION = '3.0.1'
-MANIFEST_URL = 'https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/version-desktop-v1.json'
+MANIFEST_URL = 'https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/version-desktop-v2.json'
 LEGACY_MANAGED_FILES = (
     'ILARIA_RVC.py', 'ILARIA_RVC.bat',
     'ilaria_model_import.py', 'ilaria_model_merge.py', 'ilaria_model_info.py',
@@ -55,6 +55,8 @@ DESKTOP_PATCH_FILES = {
     'ilaria/ilaria_updater.py',
     'ilaria/ilaria_release_history.py',
     'desktop/pages/page_inference.py',
+    'desktop/studio.py',
+    'desktop/pages/page_system.py',
 }
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024

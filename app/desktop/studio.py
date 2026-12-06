@@ -271,7 +271,15 @@ class Studio(QMainWindow):
         title_row.setContentsMargins(0, 0, 0, 0)
         title_row.setSpacing(10)
         title_row.addWidget(make_label("Ilaria RVC", "compactTitle" if compact else "title"))
-        self.badge_version = make_badge("v2.5.1", "badge")
+        self.backend.ensure_paths()
+        from ilaria_updater import read_local_version
+        try:
+            self._display_version = read_local_version(APP_ROOT)
+        except (OSError, ValueError):
+            self._display_version = None
+        self.badge_version = make_badge(
+            f"v{self._display_version}" if self._display_version else "Version unavailable", "badge"
+        )
         title_row.addWidget(self.badge_version, 0, Qt.AlignmentFlag.AlignVCenter)
         title_row.addStretch()
         titles.addLayout(title_row)
@@ -438,7 +446,7 @@ class Studio(QMainWindow):
         self._init_worker.start()
 
     def _on_backend_ready(self, summary: dict) -> None:
-        ver = summary.get("version", "2.5.1")
+        ver = summary.get("version") or self._display_version or "unknown"
         gpu_name = summary.get("gpu_name", "CPU")
         cuda_ver = summary.get("cuda_version", "CPU")
         torch_ver = summary.get("torch_version", "")
