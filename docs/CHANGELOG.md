@@ -337,3 +337,8 @@ Update from Ilaria RVC 2.4.4 in **Other → Update Ilaria RVC**. The converter d
 [Download Ilaria RVC 3.0.0 with the NVIDIA runtime](https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/releases/3.0.0/ILARIA_RVC-3.0.0.zip?download=true) (5.14 GB).
 
 Extract the ZIP to a new folder and run `Ilaria RVC.exe`. To use the classic Web UI, open `app/ILARIA_RVC.bat` or `app/ILARIA_RVC_LOGS.bat`. The package includes Python 3.10, PyTorch 2.10, CUDA 12.8, and the base training assets. To bring over your existing voices, copy their model folders from your previous installation into `models/`.
+
+## 3.0.1
+
+- Added microphone input selection and recording in Single and Batch Inference in the desktop app.
+- Stopping a recording loads it into Single Inference or adds it to the Batch input list.

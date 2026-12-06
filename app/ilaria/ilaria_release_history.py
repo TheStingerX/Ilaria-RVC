@@ -1,6 +1,7 @@
 """Offline release notes, newest first."""
 
 RELEASE_HISTORY = (
+    ('3.0.1', '- Added microphone selection and recording in Single and Batch Inference on desktop.'),
     ('3.0.0', '- Added a native Windows desktop app and kept the classic Web UI launchers in app/.\n- Added experimental generator EMA for step-based training, improved training controls, and expanded batch size to 64.\n- Improved diagnostics, notifications and batch model weight conversion. Modernized weight normalization while preserving RVC checkpoint compatibility.'),
     ('2.5.1', '- Added ONNX export for pitch-guided RVC HiFi-GAN models and exact .pth restoration from ONNX files created by Ilaria RVC.\n- Added an installed-model selector to Convert model weights.\n- Added 49 entries from the pretrained documentation, with download-only and compatibility notes where applicable.'),
     ('2.5.0', '- Extended RefineGAN training and inference to 40 and 44.1 kHz for RVC v2 with Pitch Guidance. The existing 32 kHz option remains available.\n- Generate the 44.1 kHz mute waveform automatically. Use None to train from scratch when a pretrained pair uses a different architecture, including the tested KLM 5 40 kHz and VCTK 44.1 kHz pairs.'),

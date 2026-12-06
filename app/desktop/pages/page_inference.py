@@ -4,8 +4,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import subprocess
+import re
+import uuid
+import wave
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QProcess, QTimer, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -24,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from audio_player import WaveformAudioPlayer
+from audio_player import WaveformAudioPlayer, find_ffmpeg
 from rvc_backend import AUTO_INFERENCE_EMBEDDER, RVCBackend
 from theme import (
     CollapsibleSection,
@@ -42,6 +45,179 @@ from theme import (
     set_badge,
 )
 from workers import CallableWorker, GeneratorWorker
+
+
+def _directshow_audio_inputs(output: str) -> list[tuple[str, str]]:
+    devices = []
+    audio_section = False
+    last_audio = False
+    for line in output.splitlines():
+        if "DirectShow audio devices" in line or "DirectShow video devices" in line:
+            audio_section = "DirectShow audio devices" in line
+            last_audio = False
+        elif match := re.search(r'Alternative name "(.*)"', line):
+            if last_audio:
+                devices[-1] = (devices[-1][0], match[1])
+        elif match := re.search(r'\]\s+"(.*)"(?: \((audio|video)\))?\s*$', line):
+            last_audio = match[2] == "audio" or (match[2] is None and audio_section)
+            if last_audio:
+                devices.append((match[1], match[1]))
+    return devices
+
+
+class _MicrophoneInput(QWidget):
+    recorded = Signal(str)
+
+    def __init__(self, temp_dir):
+        super().__init__()
+        self.temp_dir = Path(temp_dir)
+        self._file = None
+        self._process = QProcess(self)
+        self._process.finished.connect(self._finished)
+        self._process.errorOccurred.connect(self._process_error)
+        self._scan = QProcess(self)
+        self._scan.finished.connect(self._devices_ready)
+        self._scan.errorOccurred.connect(self._scan_error)
+        self._scan_timeout = QTimer(self)
+        self._scan_timeout.setSingleShot(True)
+        self._scan_timeout.timeout.connect(self._scan.kill)
+        self._stop_timeout = QTimer(self)
+        self._stop_timeout.setSingleShot(True)
+        self._stop_timeout.timeout.connect(self._process.kill)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        toggle, self.enabled_switch = make_switch_row("Use microphone")
+        layout.addWidget(toggle)
+        self.controls = QWidget()
+        layout.addWidget(self.controls)
+        controls_layout = QVBoxLayout(self.controls)
+        controls_layout.setContentsMargins(0, 0, 0, 0)
+        row = QHBoxLayout()
+        row.addWidget(make_label("Input device", "muted"))
+        self.device = configure_combo(QComboBox())
+        row.addWidget(self.device, 1)
+        self.refresh = make_button("Refresh", self.refresh_devices)
+        row.addWidget(self.refresh)
+        self.record = make_button("Record", self._record_or_stop)
+        self.record.setEnabled(False)
+        row.addWidget(self.record)
+        controls_layout.addLayout(row)
+        self.status = make_label("", "muted", word_wrap=True)
+        controls_layout.addWidget(self.status)
+        self.controls.hide()
+        self.enabled_switch.toggled.connect(self._toggle)
+
+    def _toggle(self, enabled):
+        self.controls.setVisible(enabled)
+        if enabled:
+            self.refresh_devices()
+
+    def refresh_devices(self):
+        if self._scan.state() != QProcess.ProcessState.NotRunning:
+            return
+        self.device.clear()
+        self.record.setEnabled(False)
+        self.refresh.setEnabled(False)
+        self.status.setText("Looking for audio inputs…")
+        if os.name == "nt":
+            program = find_ffmpeg()
+            args = ["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]
+        else:
+            program = "pactl"
+            args = ["list", "short", "sources"]
+        if not program:
+            self._show_devices([])
+            return
+        self._scan.start(program, args)
+        self._scan_timeout.start(5000)
+
+    def _scan_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self._show_devices([] if os.name == "nt" else [("System default", "default")])
+
+    def _devices_ready(self, *_):
+        self._scan_timeout.stop()
+        if os.name == "nt":
+            devices = _directshow_audio_inputs(bytes(self._scan.readAllStandardError()).decode("utf-8", "replace"))
+        else:
+            output = bytes(self._scan.readAllStandardOutput()).decode("utf-8", "replace")
+            devices = [("System default", "default")]
+            for line in output.splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and not parts[1].endswith(".monitor"):
+                    devices.append((parts[1], parts[1]))
+        self._show_devices(devices)
+
+    def _show_devices(self, devices):
+        self.refresh.setEnabled(True)
+        self.device.clear()
+        for label, source in devices:
+            self.device.addItem(label, source)
+        self.record.setEnabled(bool(devices))
+        self.status.setText("Choose an input and press Record." if devices else
+                            "No microphone found. Connect a microphone and press Refresh.")
+
+    def _record_or_stop(self):
+        if self._process.state() != QProcess.ProcessState.NotRunning:
+            self.record.setEnabled(False)
+            self.status.setText("Saving recording…")
+            self._process.write(b"q")
+            self._stop_timeout.start(5000)
+            return
+        source = self.device.currentData()
+        program = find_ffmpeg()
+        if not source or not program:
+            self.status.setText("Choose an input and make sure FFmpeg is installed.")
+            return
+        try:
+            folder = self.temp_dir / "microphone"
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            self.status.setText(f"Could not create the recording folder: {error}")
+            return
+        self._file = folder / f"microphone-{uuid.uuid4().hex}.wav"
+        input_args = ["-f", "dshow", "-i", f"audio={source}"] if os.name == "nt" else ["-f", "pulse", "-i", source]
+        self.device.setEnabled(False)
+        self.refresh.setEnabled(False)
+        self.enabled_switch.setEnabled(False)
+        self.record.setText("Stop recording")
+        self.status.setText("Recording…")
+        self._process.start(program, ["-hide_banner", "-loglevel", "error", *input_args,
+                                      "-vn", "-ac", "1", "-c:a", "pcm_s16le", str(self._file)])
+
+    def _process_error(self, error):
+        if error == QProcess.ProcessError.FailedToStart:
+            self._finished(1)
+
+    def _finished(self, code, *_):
+        self._stop_timeout.stop()
+        path, self._file = self._file, None
+        if path is None:
+            return
+        self.device.setEnabled(True)
+        self.refresh.setEnabled(True)
+        self.enabled_switch.setEnabled(True)
+        self.record.setEnabled(True)
+        self.record.setText("Record")
+        error = bytes(self._process.readAllStandardError()).decode("utf-8", "replace").strip()
+        try:
+            with wave.open(str(path), "rb") as wav:
+                valid = code == 0 and wav.getnframes() > 0
+        except (OSError, EOFError, wave.Error):
+            valid = False
+        if valid:
+            self.status.setText("Recording ready for conversion.")
+            self.recorded.emit(str(path))
+        else:
+            path.unlink(missing_ok=True)
+            self.status.setText(error.splitlines()[-1] if error else "No audio was recorded.")
+
+    def cleanup(self):
+        for process in (self._scan, self._process):
+            if process.state() != QProcess.ProcessState.NotRunning:
+                process.kill()
+                process.waitForFinished(1000)
 
 
 class _InferenceOptionsPanel(QWidget):
@@ -513,6 +689,9 @@ class InferencePage(QWidget):
         in_row.addWidget(self.single_audio_edit, 1)
         in_row.addWidget(make_button("Browse…", self._browse_single_audio))
         src_l.addLayout(in_row)
+        self.single_microphone = _MicrophoneInput(self.backend.temp_dir)
+        self.single_microphone.recorded.connect(self.single_audio_edit.setText)
+        src_l.addWidget(self.single_microphone)
 
         pitch_w, self.single_pitch_slider, _ = make_slider_row("Pitch (semitones)", -24, 24, 0, step=1)
         src_l.addWidget(pitch_w)
@@ -595,6 +774,9 @@ class InferencePage(QWidget):
         list_btns.addWidget(make_button("Clear List", self.batch_list.clear))
         list_btns.addStretch()
         src_l.addLayout(list_btns)
+        self.batch_microphone = _MicrophoneInput(self.backend.temp_dir)
+        self.batch_microphone.recorded.connect(self.batch_list.addItem)
+        src_l.addWidget(self.batch_microphone)
 
         dir_row = QHBoxLayout()
         dir_row.addWidget(make_label("Or input folder:", "muted"))
@@ -999,5 +1181,7 @@ class InferencePage(QWidget):
         self.batch_player.set_volume(vol)
 
     def cleanup(self) -> None:
+        self.single_microphone.cleanup()
+        self.batch_microphone.cleanup()
         self.single_player.cleanup()
         self.batch_player.cleanup()
