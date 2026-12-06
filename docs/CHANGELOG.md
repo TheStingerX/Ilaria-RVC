@@ -342,3 +342,4 @@ Extract the ZIP to a new folder and run `Ilaria RVC.exe`. To use the classic Web
 
 - Added microphone input selection and recording in Single and Batch Inference in the desktop app.
 - Stopping a recording loads it into Single Inference or adds it to the Batch input list.
+- Refresh the microphone list after devices change. The selected input is kept when still available.

@@ -97,7 +97,8 @@ class _MicrophoneInput(QWidget):
         row.addWidget(make_label("Input device", "muted"))
         self.device = configure_combo(QComboBox())
         row.addWidget(self.device, 1)
-        self.refresh = make_button("Refresh", self.refresh_devices)
+        self.refresh = make_button("Refresh devices", self.refresh_devices,
+                                   tooltip="Scan again after connecting or disconnecting a microphone.")
         row.addWidget(self.refresh)
         self.record = make_button("Record", self._record_or_stop)
         self.record.setEnabled(False)
@@ -116,7 +117,7 @@ class _MicrophoneInput(QWidget):
     def refresh_devices(self):
         if self._scan.state() != QProcess.ProcessState.NotRunning:
             return
-        self.device.clear()
+        self.device.setEnabled(False)
         self.record.setEnabled(False)
         self.refresh.setEnabled(False)
         self.status.setText("Looking for audio inputs…")
@@ -150,13 +151,18 @@ class _MicrophoneInput(QWidget):
         self._show_devices(devices)
 
     def _show_devices(self, devices):
+        selected = self.device.currentData()
         self.refresh.setEnabled(True)
         self.device.clear()
         for label, source in devices:
             self.device.addItem(label, source)
+        index = self.device.findData(selected) if selected is not None else -1
+        if index >= 0:
+            self.device.setCurrentIndex(index)
+        self.device.setEnabled(bool(devices))
         self.record.setEnabled(bool(devices))
         self.status.setText("Choose an input and press Record." if devices else
-                            "No microphone found. Connect a microphone and press Refresh.")
+                            "No microphone found. Connect a microphone and press Refresh devices.")
 
     def _record_or_stop(self):
         if self._process.state() != QProcess.ProcessState.NotRunning:
