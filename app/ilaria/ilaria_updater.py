@@ -35,7 +35,7 @@ from importlib.metadata import PackageNotFoundError, version as package_version
 import zipfile
 
 CURRENT_VERSION = '3.0.1'
-MANIFEST_URL = 'https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/version-v2.json'
+MANIFEST_URL = 'https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/version-desktop-v1.json'
 LEGACY_MANAGED_FILES = (
     'ILARIA_RVC.py', 'ILARIA_RVC.bat',
     'ilaria_model_import.py', 'ilaria_model_merge.py', 'ilaria_model_info.py',
@@ -49,6 +49,13 @@ LEGACY_MANAGED_FILES = (
 )
 MANAGED_FILES = tuple('ilaria/' + name if '/' not in name and name.startswith('ilaria_') else name for name in LEGACY_MANAGED_FILES)
 EXTENDED_MANAGED_FILES = {'infer/lib/jit/get_synthesizer.py', 'infer/modules/onnx/export.py'}
+DESKTOP_PATCH_VERSION = 'ilaria/ilaria_version.json'
+DESKTOP_PATCH_FILES = {
+    DESKTOP_PATCH_VERSION,
+    'ilaria/ilaria_updater.py',
+    'ilaria/ilaria_release_history.py',
+    'desktop/pages/page_inference.py',
+}
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 1024 * 1024 * 1024
@@ -78,6 +85,8 @@ def _release_names(files):
     """Accept clean-folder releases and legacy records without arbitrary paths."""
     if not isinstance(files, dict) or len(files) > 100:
         raise UpdaterError('The release must include all supported program files (at most 100 files).')
+    if DESKTOP_PATCH_VERSION in files and set(files) <= DESKTOP_PATCH_FILES:
+        return tuple(sorted(set(files) - {DESKTOP_PATCH_VERSION})) + (DESKTOP_PATCH_VERSION,)
     if set(MANAGED_FILES).issubset(files):
         base, pattern, version = MANAGED_FILES, r'ilaria/ilaria_[a-z0-9_]{1,60}\.py', 'ilaria/ilaria_version.json'
     elif set(LEGACY_MANAGED_FILES).issubset(files):
