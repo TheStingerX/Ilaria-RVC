@@ -17,8 +17,8 @@ _QT_DEPS = DESKTOP_ROOT / "dependencies" / "qt"
 if _QT_DEPS.is_dir() and str(_QT_DEPS) not in sys.path:
     sys.path.insert(0, str(_QT_DEPS))
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRectF, Qt, Signal, QVariantAnimation
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, QRect, QRectF, Qt, Signal, QVariantAnimation
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractScrollArea,
     QAbstractSlider,
@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
     QPushButton,
     QScrollArea,
     QScrollBar,
@@ -40,11 +41,45 @@ from PySide6.QtWidgets import (
     QSlider,
     QStyle,
     QStyleOptionSlider,
+    QTabBar,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
+
+
+# A single 24-unit stroke grid keeps the icons consistent on Windows and Linux.
+_ICONS = {
+    "training": "M3 10v4 M7.5 6v12 M12 2.5v19 M16.5 8v8 M21 5v14",
+    "mic": "M8 6a4 4 0 0 1 8 0v5a4 4 0 0 1-8 0z M4.5 10v1a7.5 7.5 0 0 0 15 0v-1 M12 19v3 M9 22h6",
+    "speech": "M6 3.5h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-5 3v-3.2a3 3 0 0 1-2-2.8v-9a3 3 0 0 1 3-3z M7 9h10 M7 13h6",
+    "models": "M2 7l10-5 10 5-10 5z M2 12l10 5 10-5 M2 17l10 5 10-5",
+    "advanced": "M5 3v9m0 5v4 M12 3v4m0 5v9 M19 3v11m0 5v2 M2.5 14.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0 M9.5 9.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0 M16.5 16.5a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0",
+    "system": "M3 4h18v13H3z M12 17v4 M8 21h8 M8 10.5l2.5 2.5L16 8",
+    "console": "M3 5l7 7-7 7 M12 19h9",
+    "folder": "M2 5h7l3 3h10v12H2z M2 11h20",
+    "upload": "M12 16V3 M6 9l6-6 6 6 M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4",
+    "download": "M12 3v13 M6 10l6 6 6-6 M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4",
+    "heart": "M12 21 3.8 12.5C-2 6 6.7-1 12 6.4 17.3-1 26 6 20.2 12.5Z",
+}
+
+
+def studio_icon(name: str, size: int = 18, color: str = "#c2b5ff") -> QIcon:
+    fill = color if name == "heart" else "none"
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{size * 2}" height="{size * 2}" '
+           f'viewBox="0 0 24 24"><path d="{_ICONS[name]}" stroke="{color}" fill="{fill}" '
+           'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+    pix = QPixmap()
+    pix.loadFromData(svg.encode(), "SVG")
+    pix.setDevicePixelRatio(2)
+    icon = QIcon(pix)
+    icon.addPixmap(pix, QIcon.Mode.Selected)
+    return icon
+
+
+def motion_enabled(widget: QWidget) -> bool:
+    return widget.isVisible() and bool(widget.style().styleHint(QStyle.StyleHint.SH_Widget_Animate))
 
 
 def load_stylesheet() -> str:
@@ -77,9 +112,65 @@ def make_badge(text: str, tone: str = "badge") -> QLabel:
 
 def set_badge(lbl: QLabel, text: str, tone: str = "badge") -> None:
     lbl.setText(text)
+    if lbl.objectName() == tone:
+        return
     lbl.setObjectName(tone)
     lbl.style().unpolish(lbl)
     lbl.style().polish(lbl)
+    lbl.update()
+
+
+class SelectionAccent(QFrame):
+    """Keep the live page interactive while its navigation marker glides into place."""
+
+    def __init__(self, view: QTabBar | QListWidget):
+        self._tabs = isinstance(view, QTabBar)
+        super().__init__(view if self._tabs else view.viewport())
+        self._view = view
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setObjectName("tabAccent" if self._tabs else "navAccent")
+        self._animation = QPropertyAnimation(self, b"geometry", self)
+        self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._animation.setDuration(175)
+        self.hide()
+        if self._tabs:
+            view.setCursor(Qt.CursorShape.PointingHandCursor)
+            view.currentChanged.connect(self._select)
+        else:
+            view.currentRowChanged.connect(self._select)
+            view.verticalScrollBar().valueChanged.connect(self._sync)
+        view.installEventFilter(self)
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Type.Show, QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            self._sync()
+        return False
+
+    def _sync(self, *_):
+        self._select(self._view.currentIndex() if self._tabs else self._view.currentRow(), False)
+
+    def _select(self, row, animate=True):
+        view = self._view
+        if row < 0:
+            self.hide()
+            return
+        if self._tabs:
+            r = view.tabRect(row)
+            target = QRect(r.x() + 8, r.bottom() - 3, max(0, r.width() - 16), 3)
+        else:
+            r = view.visualItemRect(view.item(row))
+            target = QRect(r.x() + 1, r.y() + 9, 3, max(0, r.height() - 22))
+        if not target.isValid() or (self._animation.state() == QPropertyAnimation.State.Running
+                                   and self._animation.endValue() == target):
+            return
+        self._animation.stop()
+        if animate and motion_enabled(self):
+            self._animation.setStartValue(self.geometry())
+            self._animation.setEndValue(target)
+            self._animation.start()
+        else:
+            self.setGeometry(target)
+        self.show()
 
 
 def make_card(heading: str = "", compact: bool = False, object_name: str = "card") -> tuple[QFrame, QVBoxLayout]:
@@ -98,8 +189,8 @@ def make_subcard(heading: str = "") -> tuple[QFrame, QVBoxLayout]:
     frame = QFrame()
     frame.setObjectName("subcard")
     layout = QVBoxLayout(frame)
-    layout.setContentsMargins(14, 11, 14, 11)
-    layout.setSpacing(8)
+    layout.setContentsMargins(16, 13, 16, 13)
+    layout.setSpacing(10)
     if heading:
         layout.addWidget(make_label(heading, "subsection"))
     return frame, layout
@@ -157,7 +248,10 @@ class NoWheelFilter(QObject):
                         if sb is not None and sb.maximum() > 0:
                             self._forwarding = True
                             try:
-                                QApplication.sendEvent(sb, event)
+                                if isinstance(anc, SmoothScrollArea):
+                                    anc.wheelEvent(event)
+                                else:
+                                    QApplication.sendEvent(sb, event)
                             finally:
                                 self._forwarding = False
                             break
@@ -187,16 +281,58 @@ def set_combo_data_or_append(combo: QComboBox, value: str, fallback: str = "0") 
     combo.setCurrentIndex(max(0, idx))
 
 
+class SmoothScrollArea(QScrollArea):
+    """Ease mouse-wheel notches. Keep trackpad, scrollbar and keyboard input direct."""
+
+    def __init__(self):
+        super().__init__()
+        bar = self.verticalScrollBar()
+        self._scroll = QPropertyAnimation(bar, b"value", self)
+        self._scroll.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._scroll.setDuration(135)
+        bar.sliderPressed.connect(self._scroll.stop)
+        bar.actionTriggered.connect(self._scroll.stop)
+
+    def hideEvent(self, event):
+        self._scroll.stop()
+        super().hideEvent(event)
+
+    def wheelEvent(self, event):
+        bar = self.verticalScrollBar()
+        dy = event.angleDelta().y()
+        if (not dy or dy % 120 or not event.pixelDelta().isNull() or event.modifiers()
+                or not bar.maximum() or not motion_enabled(self)):
+            self._scroll.stop()
+            super().wheelEvent(event)
+            return
+        start = bar.value()
+        base = start
+        if self._scroll.state() == QPropertyAnimation.State.Running:
+            pending = self._scroll.endValue()
+            if (pending - start) * dy < 0:
+                base = pending
+            self._scroll.stop()
+        step = min(bar.pageStep(), QApplication.wheelScrollLines() * self.fontMetrics().height())
+        target = max(0, min(bar.maximum(), base - (dy // 120) * step))
+        if target == start:
+            event.ignore()
+            return
+        self._scroll.setStartValue(start)
+        self._scroll.setEndValue(target)
+        self._scroll.start()
+        event.accept()
+
+
 def make_scroll_tab(compact: bool = False) -> tuple[QScrollArea, QWidget, QVBoxLayout]:
-    scroll = QScrollArea()
+    scroll = SmoothScrollArea()
     scroll.setWidgetResizable(True)
     scroll.setFrameShape(QFrame.Shape.NoFrame)
     content = QWidget()
     content.setObjectName("scrollContent")
     layout = QVBoxLayout(content)
     margin = 10 if compact else 14
-    layout.setContentsMargins(margin, margin, margin, margin)
-    layout.setSpacing(10 if compact else 12)
+    layout.setContentsMargins(0, margin, 5, margin)
+    layout.setSpacing(margin)
     scroll.setWidget(content)
     return scroll, content, layout
 
@@ -228,6 +364,9 @@ class Switch(QCheckBox):
 
     def _animate_toggle(self, checked):
         self._animation.stop()
+        if not motion_enabled(self):
+            self._set_position(float(checked))
+            return
         self._animation.setStartValue(self._position)
         self._animation.setEndValue(float(checked))
         self._animation.start()
@@ -573,6 +712,21 @@ def make_double_slider_row(
     return row, slider, spin
 
 
+class _DisclosureButton(QPushButton):
+    angle = 0.0
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor("#c4b5ff"), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.translate(self.width() - 13, self.height() / 2)
+        p.rotate(self.angle)
+        p.drawLine(-2, -4, 2, 0)
+        p.drawLine(2, 0, -2, 4)
+        p.end()
+
+
 class CollapsibleSection(QFrame):
     """Collapsible dark-lavender subcard matching Ilaria RVC's expandable settings."""
 
@@ -581,27 +735,33 @@ class CollapsibleSection(QFrame):
     def __init__(self, title: str, expanded: bool = False, parent=None):
         super().__init__(parent)
         self.setObjectName("collapsibleCard")
-        self._title = title
-        self._expanded = expanded
+        self._expanded = bool(expanded)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(12, 8, 12, 10)
-        outer.setSpacing(8)
+        outer.setContentsMargins(12, 9, 12, 9)
+        outer.setSpacing(0)
 
-        self.toggle_btn = QPushButton()
+        self.toggle_btn = _DisclosureButton(title)
         self.toggle_btn.setObjectName("collapseBtn")
         self.toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.toggle_btn.clicked.connect(self.toggle)
+        self.toggle_btn.setCheckable(True)
+        self.toggle_btn.setChecked(self._expanded)
+        self.toggle_btn.toggled.connect(self.set_expanded)
         outer.addWidget(self.toggle_btn)
 
         self.body = QWidget()
         self.body.setObjectName("transparent")
         self._body_layout = QVBoxLayout(self.body)
-        self._body_layout.setContentsMargins(2, 2, 2, 2)
+        self._body_layout.setContentsMargins(4, 12, 4, 4)
         self._body_layout.setSpacing(8)
         outer.addWidget(self.body)
 
-        self.set_expanded(expanded)
+        self._slide = QVariantAnimation(self)
+        self._slide.setDuration(180)
+        self._slide.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._slide.valueChanged.connect(self._slide_frame)
+        self._slide.finished.connect(self._settle)
+        self._settle()
 
     def content_layout(self) -> QVBoxLayout:
         return self._body_layout
@@ -613,11 +773,36 @@ class CollapsibleSection(QFrame):
         self.set_expanded(not self._expanded)
 
     def set_expanded(self, expanded: bool) -> None:
+        if self._expanded == bool(expanded):
+            return
+        self._slide.stop()
         self._expanded = bool(expanded)
-        arrow = "▾" if self._expanded else "▸"
-        self.toggle_btn.setText(f"{arrow}  {self._title}")
-        self.body.setVisible(self._expanded)
+        self.toggle_btn.setChecked(self._expanded)
+        if motion_enabled(self):
+            # Reverse from the current extent if another click arrives mid-transition.
+            self._from_height = 0 if self.body.isHidden() else self.body.height()
+            self._from_angle = self.toggle_btn.angle
+            self.body.setMaximumHeight(self._from_height)
+            self.body.show()
+            width = self.contentsRect().width() - 24
+            self._to_height = max(self.body.sizeHint().height(), self.body.heightForWidth(width)) if expanded else 0
+            self._slide.setStartValue(0.0)
+            self._slide.setEndValue(1.0)
+            self._slide.start()
+        else:
+            self._settle()
         self.toggled.emit(self._expanded)
+
+    def _slide_frame(self, t):
+        self.body.setMaximumHeight(round(self._from_height + (self._to_height - self._from_height) * t))
+        self.toggle_btn.angle = self._from_angle + (90 * self._expanded - self._from_angle) * t
+        self.toggle_btn.update()
+
+    def _settle(self):
+        self.body.setVisible(self._expanded)
+        self.body.setMaximumHeight(16777215)  # Release the layout for dynamically added controls.
+        self.toggle_btn.angle = 90 * self._expanded
+        self.toggle_btn.update()
 
 
 def _inline_md(text: str) -> str:

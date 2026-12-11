@@ -194,15 +194,48 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(hasattr(win, "badge_torch"))
             self.assertFalse(hasattr(win, "badge_voice"))
 
-            self.assertEqual(win.page_advanced.tabs.count(), 2)
+            self.assertEqual(win.page_advanced.tabs.count(), 3)
             self.assertEqual(win.page_advanced.tabs.tabText(0), "Dashboard")
             self.assertEqual(win.page_advanced.tabs.tabText(1), "Audio Analyzer")
+            self.assertEqual(win.page_advanced.tabs.tabText(2), "Training Downloads")
+            downloads = win.page_advanced.downloads
+            self.assertIs(win.page_advanced.tabs.widget(2), downloads)
+            self.assertFalse(hasattr(win.page_models, "rec_combo"))
+            self.assertFalse(downloads.em_btn.isEnabled())
+            self.assertFalse(downloads.rec_btn.isEnabled())
             self.assertEqual(len(win.findChildren(QTextBrowser)), 0)
 
             summary = win.backend.initialize(preload_rmvpe_model=False)
             self.assertTrue(win.backend.initialized)
             win._on_backend_ready(summary)
             self.assertNotIn("gradio", sys.modules)
+            self.assertEqual(downloads.em_choice_combo.count(), len(win.backend.embedder_download_choices()))
+            self.assertEqual(downloads.rec_combo.count(), len(win.backend.recommended_pretrained_choices()))
+            win.page_training.get_pair_btn.click()
+            self.assertIs(win.stack.currentWidget(), win.page_advanced)
+            self.assertIs(win.page_advanced.tabs.currentWidget(), downloads)
+            downloads.rec_combo.setCurrentIndex(0)
+            self.assertTrue(downloads.rec_btn.isEnabled())
+            downloads.rec_combo.setEditText("no such pair")
+            self.assertFalse(downloads.rec_btn.isEnabled())
+            downloads.rate_group.button(32000).click()
+            self.assertGreater(downloads.rec_combo.count(), 0)
+            self.assertTrue(all("32 kHz" in downloads.rec_combo.itemText(i)
+                                for i in range(downloads.rec_combo.count())))
+            downloads.rate_group.button(0).click()
+            self.assertEqual(downloads.rec_combo.count(), len(win.backend.recommended_pretrained_choices()))
+            downloads.link_btn.click()
+            self.assertFalse(downloads.links.isHidden())
+            self.assertTrue(downloads.catalog.isHidden())
+            downloads.pt_url_edit.setText("https://huggingface.co/example/pair")
+            self.assertTrue(downloads.pt_btn.isEnabled())
+            downloads.catalog_btn.click()
+            self.assertFalse(downloads.catalog.isHidden())
+            self.assertTrue(downloads.links.isHidden())
+            win.page_training.embedder_combo.setCurrentText("spin-v2")
+            win.page_training.get_embedder_btn.click()
+            self.assertEqual(downloads.em_choice_combo.currentText(), "spin-v2")
+            self.assertFalse(win.page_dashboard.live_timer.isActive())
 
             for row in range(6):
                 win.side_nav.setCurrentRow(row)
@@ -271,6 +304,31 @@ class DesktopTests(unittest.TestCase):
             self.app.processEvents()
         finally:
             win._force_closing = True
+            win.close()
+            win.deleteLater()
+            self.app.processEvents()
+
+    def test_step_status_and_log_selection(self):
+        win = Studio(smoke_test=True, init_backend=False)
+        try:
+            page = win.page_training
+            page._active_step = 1
+            page._set_workflow_busy(1)
+            page._finish_step("Error: No dataset found. Upload audio first.")
+            self.assertEqual(win.metrics_badge.text(), "Error")
+            self.assertIn("No dataset", page.step_logs.currentWidget().toPlainText())
+            page._active_step = 4
+            page._set_workflow_busy(4)
+            status = ("STOPPED! Training saved | Epoch: 5", "", None, [])
+            page._update_step(status)
+            page._finish_step(status)
+            self.assertEqual(win.metrics_badge.text(), "Saved")
+            self.assertIn("Epoch: 5", page.step_logs.currentWidget().toPlainText())
+            page.log_choice.setCurrentIndex(0)
+            self.assertIn("No dataset", page.step_logs.currentWidget().toPlainText())
+            page._release_step()
+            self.assertTrue(all(button.isEnabled() for button in page._steps))
+        finally:
             win.close()
             win.deleteLater()
             self.app.processEvents()

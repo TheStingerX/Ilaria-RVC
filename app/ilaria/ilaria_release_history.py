@@ -1,6 +1,7 @@
 """Offline release notes, newest first."""
 
 RELEASE_HISTORY = (
+    ('3.0.2', '- Moved embedder and pretrained downloads to Advanced Stuff > Training Downloads. Search the catalog and filter by sample rate.\n- Redesigned desktop navigation with smoother scrolling, animated panels and a more responsive dashboard.\n- Grouped the four training steps with separate logs and clearer progress, error and save states.\n- Improved model drag and drop and the TTS layout on smaller screens.'),
     ('3.0.1', '- Added microphone selection and recording in Single and Batch Inference on desktop.'),
     ('3.0.0', '- Added a native Windows desktop app and kept the classic Web UI launchers in app/.\n- Added experimental generator EMA for step-based training, improved training controls, and expanded batch size to 64.\n- Improved diagnostics, notifications and batch model weight conversion. Modernized weight normalization while preserving RVC checkpoint compatibility.'),
     ('2.5.1', '- Added ONNX export for pitch-guided RVC HiFi-GAN models and exact .pth restoration from ONNX files created by Ilaria RVC.\n- Added an installed-model selector to Convert model weights.\n- Added 49 entries from the pretrained documentation, with download-only and compatibility notes where applicable.'),

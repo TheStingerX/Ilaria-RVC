@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QSpinBox,
+    QStackedWidget,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -40,6 +41,7 @@ from theme import (
     make_slider_row,
     make_subcard,
     make_switch_row,
+    studio_icon,
 )
 from workers import CallableWorker, GeneratorWorker
 
@@ -49,6 +51,7 @@ class TrainingPage(QWidget):
 
     model_name_changed = Signal(str)
     training_finished = Signal()
+    downloads_requested = Signal(str)
 
     def __init__(self, backend: RVCBackend, studio, compact: bool = False, initial_volume: int = 80, parent=None):
         super().__init__(parent)
@@ -73,54 +76,47 @@ class TrainingPage(QWidget):
         wf_l.setSpacing(8)
 
         name_row = QHBoxLayout()
-        name_row.addWidget(make_label("Model Name:", "subsection"))
+        name_row.addWidget(make_label("Model Name", "subsection"))
         self.model_name_edit = QLineEdit()
-        self.model_name_edit.setPlaceholderText("ilaria")
+        self.model_name_edit.setPlaceholderText("Enter a new or existing model name")
         self.model_name_edit.textChanged.connect(self._on_model_name_changed)
         name_row.addWidget(self.model_name_edit, 1)
+        self.btn_stop = make_button("Stop and Save", self.request_stop_training, "danger")
+        name_row.addWidget(self.btn_stop)
         wf_l.addLayout(name_row)
 
-        steps_grid = QGridLayout()
-        steps_grid.setHorizontalSpacing(10)
-        steps_grid.setVerticalSpacing(6)
-        steps_grid.setColumnStretch(0, 0)
-        steps_grid.setColumnStretch(1, 1)
-
-        self.btn_step1 = make_button("1. Process Data", self.run_preprocess, "primary")
-        self.btn_step2 = make_button("2. Feature Extraction", self.run_feature_extract, "primary")
-        self.btn_step3 = make_button("3. Train Index", self.run_train_index, "primary")
+        steps = QHBoxLayout()
+        steps.setSpacing(8)
+        self.btn_step1 = make_button("1. Process Data", self.run_preprocess, "workflow")
+        self.btn_step2 = make_button("2. Feature Extraction", self.run_feature_extract, "workflow")
+        self.btn_step3 = make_button("3. Train Index", self.run_train_index, "workflow")
         self.btn_step4 = make_button("4. Train Pth", self.run_train_pth, "primary")
-        self.btn_stop = make_button("Stop and Save", self.request_stop_training, "danger")
+        self._steps = (self.btn_step1, self.btn_step2, self.btn_step3, self.btn_step4)
+        for button in self._steps:
+            steps.addWidget(button, 1)
+        wf_l.addLayout(steps)
 
-        for b in (self.btn_step1, self.btn_step2, self.btn_step3, self.btn_step4, self.btn_stop):
-            b.setMinimumWidth(168)
-
-        self.log_step1 = QLineEdit()
-        self.log_step1.setReadOnly(True)
-        self.log_step1.setPlaceholderText("Pre-Process Log")
-        self.log_step2 = QLineEdit()
-        self.log_step2.setReadOnly(True)
-        self.log_step2.setPlaceholderText("Feature Extraction Log")
-        self.log_step34 = QPlainTextEdit()
-        self.log_step34.setObjectName("mono")
-        self.log_step34.setReadOnly(True)
-        self.log_step34.setMinimumHeight(56)
-        self.log_step34.setMaximumHeight(80)
-        self.log_step34.setPlaceholderText("Train Index & Training Pth Log")
-
-        steps_grid.addWidget(self.btn_step1, 0, 0)
-        steps_grid.addWidget(self.log_step1, 0, 1)
-        steps_grid.addWidget(self.btn_step2, 1, 0)
-        steps_grid.addWidget(self.log_step2, 1, 1)
-
-        btn_col = QVBoxLayout()
-        btn_col.setSpacing(6)
-        btn_col.addWidget(self.btn_step3)
-        btn_col.addWidget(self.btn_step4)
-        btn_col.addWidget(self.btn_stop)
-        steps_grid.addLayout(btn_col, 2, 0)
-        steps_grid.addWidget(self.log_step34, 2, 1)
-        wf_l.addLayout(steps_grid)
+        # Show the current step automatically and keep the other logs available.
+        self.log_choice = configure_combo(QComboBox())
+        self.log_choice.setAccessibleName("View training log")
+        self.log_choice.setMinimumContentsLength(19)
+        self.step_logs = QStackedWidget()
+        self.step_logs.setFixedHeight(64 if compact else 78)
+        for button in self._steps:
+            log = QPlainTextEdit()
+            log.setObjectName("mono")
+            log.setReadOnly(True)
+            log.setPlaceholderText("No messages for this step yet.")
+            log.setAccessibleName(button.text() + " log")
+            self.step_logs.addWidget(log)
+            self.log_choice.addItem(button.text())
+        self.log_choice.currentIndexChanged.connect(self.step_logs.setCurrentIndex)
+        log_row = QHBoxLayout()
+        log_row.addWidget(self.log_choice)
+        log_row.addWidget(self.step_logs, 1)
+        wf_l.addLayout(log_row)
+        self.log_choice.hide()
+        self.step_logs.hide()
         root.addWidget(wf_card)
 
         # Inner Tabs
@@ -199,7 +195,13 @@ class TrainingPage(QWidget):
         self.embedder_combo = configure_combo(QComboBox())
         self.embedder_combo.addItem("contentvec")
         emb_row.addWidget(self.embedder_combo, 1)
-        emb_row.addWidget(make_button("Refresh", self._refresh_training_embedders))
+        emb_row.addWidget(make_button("Refresh", self.refresh_downloaded_weights))
+        self.get_embedder_btn = make_button(
+            "Embedders", lambda: self.downloads_requested.emit(self.embedder_combo.currentText()),
+            tooltip="Open embedder downloads in Advanced Stuff",
+        )
+        self.get_embedder_btn.setIcon(studio_icon("download", 16))
+        emb_row.addWidget(self.get_embedder_btn)
         arch_l.addLayout(emb_row)
         self.embedder_avail_lbl = make_label("ContentVec is included.", "muted", word_wrap=True)
         arch_l.addWidget(self.embedder_avail_lbl)
@@ -320,6 +322,12 @@ class TrainingPage(QWidget):
         self.pretrain_combo = configure_combo(QComboBox())
         pt_row.addWidget(self.pretrain_combo, 1)
         pt_row.addWidget(make_button("Refresh", self._sync_training_controls))
+        self.get_pair_btn = make_button(
+            "Pretrained pairs", lambda: self.downloads_requested.emit(""),
+            tooltip="Open pretrained downloads in Advanced Stuff",
+        )
+        self.get_pair_btn.setIcon(studio_icon("download", 16))
+        pt_row.addWidget(self.get_pair_btn)
         pp_l.addLayout(pt_row)
         self.pretrain_g = ""
         self.pretrain_d = ""
@@ -354,7 +362,6 @@ class TrainingPage(QWidget):
             cb.currentIndexChanged.connect(self._sync_training_controls)
         self.pitch_guidance_sw.toggled.connect(self._sync_training_controls)
         self.cache_gpu_sw.toggled.connect(self._sync_training_controls)
-        self.embedder_combo.currentTextChanged.connect(self._update_embedder_availability)
 
         self.precision_combo.currentIndexChanged.connect(lambda _: self._sync_precision(store=True))
         self.gpus16_edit.textChanged.connect(lambda _: self._sync_precision(store=False))
@@ -590,10 +597,18 @@ class TrainingPage(QWidget):
 
         self._sync_training_controls()
         self._sync_precision(store=False)
-        self.refresh_queue()
+        self._on_tab_changed(self.tabs.currentIndex())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._on_tab_changed(self.tabs.currentIndex())
+
+    def hideEvent(self, event):
+        self.queue_timer.stop()
+        super().hideEvent(event)
 
     def _on_tab_changed(self, idx: int) -> None:
-        if idx == 3 and self.backend.initialized:
+        if idx == 3 and self.isVisible() and self.backend.initialized:
             self.refresh_queue()
             self.queue_timer.start()
         else:
@@ -613,27 +628,30 @@ class TrainingPage(QWidget):
         if cur in items:
             self.remove_ds_combo.setCurrentText(cur)
 
-    def _refresh_training_embedders(self) -> None:
+    def refresh_downloaded_weights(self) -> None:
         self._sync_training_controls()
-        self._update_embedder_availability()
 
     def _update_embedder_availability(self, *_args) -> None:
-        if not self.backend.initialized:
+        if self._syncing_controls or not self.backend.initialized:
             return
-        self.embedder_avail_lbl.setText(
+        self.embedder_avail_lbl.setText(self._download_hint(
             self.backend.describe_training_embedder(self.embedder_combo.currentText())
-        )
+        ))
+
+    @staticmethod
+    def _download_hint(text):
+        return str(text).replace("Other → Download embedders", "Advanced Stuff → Training Downloads")
 
     def _apply_combo_update(self, combo: QComboBox, upd: dict) -> None:
         if "choices" in upd:
             choices = [str(c) for c in upd["choices"]]
             cur = combo.currentText()
-            combo.clear()
-            combo.addItems(choices)
-            if "value" in upd and str(upd["value"]) in choices:
-                combo.setCurrentText(str(upd["value"]))
-            elif cur in choices:
-                combo.setCurrentText(cur)
+            with QSignalBlocker(combo):
+                if choices != [combo.itemText(i) for i in range(combo.count())]:
+                    combo.clear()
+                    combo.addItems(choices)
+                target = str(upd.get("value", cur))
+                combo.setCurrentText(target if target in choices else cur)
         elif "value" in upd and combo.findText(str(upd["value"])) >= 0:
             combo.setCurrentText(str(upd["value"]))
         if "interactive" in upd:
@@ -724,7 +742,10 @@ class TrainingPage(QWidget):
             self._apply_combo_update(self.pretrain_combo, pretrain_update)
             self.pretrain_g = res["generator"]
             self.pretrain_d = res["discriminator"]
-            self.pretrain_log_lbl.setText(res["pretrain_status"])
+            self.pretrain_log_lbl.setText(res["pretrain_status"].replace(
+                "Download pretrained pairs in Other, then refresh this list.",
+                "Find pairs in Advanced Stuff → Training Downloads.",
+            ))
             self._apply_combo_update(self.f0_method_combo, res["method"])
             self.rmvpe_gpu_row.setVisible(bool(res["gpus_rmvpe"].get("visible", False)))
             self.gpus_rmvpe_edit.setEnabled(bool(res["gpus_rmvpe"].get("interactive", True)))
@@ -765,15 +786,85 @@ class TrainingPage(QWidget):
         finally:
             self._syncing_controls = False
 
-    def _set_workflow_busy(self, busy: bool, training: bool = False) -> None:
-        for b in (self.btn_step1, self.btn_step2, self.btn_step3, self.btn_step4):
-            b.setEnabled(not busy)
-        self.btn_stop.setEnabled(training or not busy)
+    def _show_step_log(self, step: int):
+        self.log_choice.setCurrentIndex(step - 1)
+        self.log_choice.show()
+        self.step_logs.show()
+        return self.step_logs.widget(step - 1)
+
+    def _set_workflow_busy(self, step: int = 0) -> None:
+        for index, button in enumerate(self._steps, 1):
+            button.setEnabled(not step)
+            button.setProperty("running", step == index)
+            button.style().unpolish(button)
+            button.style().polish(button)
+        self.btn_stop.setEnabled(step in (0, 4))
+        if step:
+            self._show_step_log(step).setPlainText("Starting…")
+
+    def _start_step(self, step: int) -> None:
+        self._active_step = step
+        self._set_workflow_busy(step)
+        worker = self._step_worker
+        worker.update.connect(self._update_step)
+        worker.progress.connect(self.studio.set_progress)
+        worker.finished_ok.connect(self._finish_step)
+        worker.failed.connect(self._step_error)
+        worker.finished.connect(self._release_step)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _release_step(self):
+        self._step_worker = None
+        self._set_workflow_busy()
+
+    def _step_error(self, message):
+        text = self._download_hint(message or "The operation ended without a result.")
+        self._show_step_log(self._active_step).setPlainText(text)
+        self.studio.set_global_activity(text.splitlines()[0], 0, "Error", tone="badgeErr")
+
+    def _finish_step(self, last):
+        # The training generators report validation failures as a final log entry.
+        text = self._download_hint((last[0] if isinstance(last, tuple) and last else last) or "")
+        step = self._active_step
+        saved = step == 4 and text.startswith("STOPPED! Training saved")
+        confirmed = ("Pre-Process done!", "Feature Extraction done!", "Train Index done!",
+                     "DONE! Training completed")
+        complete = text.startswith(confirmed[step - 1])
+        if not (complete or saved):
+            self._step_error(text)
+            return
+        if step >= 3:
+            self.training_finished.emit()
+        badge = "Saved" if saved else f"Step {step} done"
+        self.studio.set_global_activity(text.splitlines()[0], 0 if saved else 100, badge, tone="badgeOk")
+
+    def _update_step(self, item):
+        if self._active_step != 4:
+            self.step_logs.widget(self._active_step - 1).setPlainText(self._download_hint(item))
+            return
+        text, p_status, p_audio, p_choices = item
+        self.step_logs.widget(3).setPlainText(self._download_hint(text))
+        if p_status:
+            self.prev_log_lbl.setText(p_status)
+        if p_choices is not None and list(p_choices) != [
+            self.prev_history_combo.itemText(i) for i in range(self.prev_history_combo.count())
+        ]:
+            cur = self.prev_history_combo.currentText()
+            self.prev_history_combo.blockSignals(True)
+            self.prev_history_combo.clear()
+            self.prev_history_combo.addItems(p_choices)
+            if cur in p_choices:
+                self.prev_history_combo.setCurrentText(cur)
+            elif p_choices:
+                self.prev_history_combo.setCurrentIndex(len(p_choices) - 1)
+            self.prev_history_combo.blockSignals(False)
+        if p_audio:
+            self.prev_player.set_audio_path(p_audio, Path(p_audio).name)
 
     def run_preprocess(self) -> None:
-        if not self.backend.initialized or (self._step_worker and self._step_worker.isRunning()):
+        if not self.backend.initialized or self._step_worker is not None:
             return
-        self._set_workflow_busy(True)
         self.studio.set_global_activity("Preprocessing dataset…", 0, "Step 1/4")
         self._step_worker = GeneratorWorker(
             self.backend.preprocess_dataset,
@@ -783,27 +874,11 @@ class TrainingPage(QWidget):
             self.cpu_slider.value(),
             parent=self,
         )
-        self._step_worker.update.connect(lambda msg: self.log_step1.setText(str(msg)))
-        self._step_worker.progress.connect(self.studio.set_progress)
-        self._step_worker.finished_ok.connect(
-            lambda msg: (
-                self._set_workflow_busy(False),
-                self.studio.set_global_activity(str(msg or "Preprocess done."), 100, "Step 1 Done", tone="badgeOk"),
-            )
-        )
-        self._step_worker.failed.connect(
-            lambda msg: (
-                self._set_workflow_busy(False),
-                self.log_step1.setText(msg),
-                self.studio.set_global_activity("Preprocess failed.", 0, "Error", tone="badgeErr"),
-            )
-        )
-        self._step_worker.start()
+        self._start_step(1)
 
     def run_feature_extract(self) -> None:
-        if not self.backend.initialized or (self._step_worker and self._step_worker.isRunning()):
+        if not self.backend.initialized or self._step_worker is not None:
             return
-        self._set_workflow_busy(True)
         self.studio.set_global_activity("Extracting pitch & audio features…", 0, "Step 2/4")
         self._step_worker = GeneratorWorker(
             self.backend.extract_f0_feature,
@@ -819,27 +894,11 @@ class TrainingPage(QWidget):
             self.embedder_combo.currentText(),
             parent=self,
         )
-        self._step_worker.update.connect(lambda msg: self.log_step2.setText(str(msg)))
-        self._step_worker.progress.connect(self.studio.set_progress)
-        self._step_worker.finished_ok.connect(
-            lambda msg: (
-                self._set_workflow_busy(False),
-                self.studio.set_global_activity(str(msg or "Feature extraction done."), 100, "Step 2 Done", tone="badgeOk"),
-            )
-        )
-        self._step_worker.failed.connect(
-            lambda msg: (
-                self._set_workflow_busy(False),
-                self.log_step2.setText(msg),
-                self.studio.set_global_activity("Feature extraction failed.", 0, "Error", tone="badgeErr"),
-            )
-        )
-        self._step_worker.start()
+        self._start_step(2)
 
     def run_train_index(self) -> None:
-        if not self.backend.initialized or (self._step_worker and self._step_worker.isRunning()):
+        if not self.backend.initialized or self._step_worker is not None:
             return
-        self._set_workflow_busy(True)
         self.studio.set_global_activity("Training FAISS retrieval index…", 0, "Step 3/4")
         self._step_worker = GeneratorWorker(
             self.backend.train_index,
@@ -849,28 +908,11 @@ class TrainingPage(QWidget):
             self.index_algo_combo.currentText(),
             parent=self,
         )
-        self._step_worker.update.connect(lambda msg: self.log_step34.setPlainText(str(msg)))
-        self._step_worker.progress.connect(self.studio.set_progress)
-        self._step_worker.finished_ok.connect(
-            lambda msg: (
-                self._set_workflow_busy(False),
-                self.training_finished.emit(),
-                self.studio.set_global_activity(str(msg or "Index training done."), 100, "Step 3 Done", tone="badgeOk"),
-            )
-        )
-        self._step_worker.failed.connect(
-            lambda msg: (
-                self._set_workflow_busy(False),
-                self.log_step34.setPlainText(msg),
-                self.studio.set_global_activity("Index training failed.", 0, "Error", tone="badgeErr"),
-            )
-        )
-        self._step_worker.start()
+        self._start_step(3)
 
     def run_train_pth(self) -> None:
-        if not self.backend.initialized or (self._step_worker and self._step_worker.isRunning()):
+        if not self.backend.initialized or self._step_worker is not None:
             return
-        self._set_workflow_busy(True, training=True)
         self.studio.set_global_activity("Training neural voice model…", 0, "Step 4/4")
         self._step_worker = GeneratorWorker(
             self.backend.train_pth,
@@ -909,48 +951,13 @@ class TrainingPage(QWidget):
             generator_ema=self.ema_switch.isChecked(),
             parent=self,
         )
-
-        def _upd(item):
-            text, p_status, p_audio, p_choices = item
-            self.log_step34.setPlainText(str(text))
-            if p_status:
-                self.prev_log_lbl.setText(p_status)
-            if p_choices is not None:
-                cur = self.prev_history_combo.currentText()
-                self.prev_history_combo.blockSignals(True)
-                self.prev_history_combo.clear()
-                self.prev_history_combo.addItems(p_choices)
-                if cur in p_choices:
-                    self.prev_history_combo.setCurrentText(cur)
-                elif p_choices:
-                    self.prev_history_combo.setCurrentIndex(len(p_choices) - 1)
-                self.prev_history_combo.blockSignals(False)
-            if p_audio:
-                self.prev_player.set_audio_path(p_audio, Path(p_audio).name)
-
-        def _ok(last):
-            self._set_workflow_busy(False)
-            self.training_finished.emit()
-            msg = last[0] if isinstance(last, tuple) and last else "Training finished."
-            self.studio.set_global_activity(str(msg).splitlines()[0], 100, "Done", tone="badgeOk")
-
-        def _err(msg: str):
-            self._set_workflow_busy(False)
-            self.log_step34.setPlainText(msg)
-            self.studio.set_global_activity("Training stopped with error.", 0, "Error", tone="badgeErr")
-
-        self._step_worker.update.connect(_upd)
-        self._step_worker.progress.connect(self.studio.set_progress)
-        self._step_worker.finished_ok.connect(_ok)
-        self._step_worker.failed.connect(_err)
-        self._step_worker.start()
+        self._start_step(4)
 
     def request_stop_training(self) -> None:
         if not self.backend.initialized:
             return
         msg = self.backend.stop_and_save_training()
-        cur = self.log_step34.toPlainText().strip()
-        self.log_step34.setPlainText((cur + "\n\n" + msg).strip())
+        self._show_step_log(4).appendPlainText(msg)
 
     def _browse_dataset(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Select Dataset Folder", str(self.backend.app_root))
@@ -1041,7 +1048,7 @@ class TrainingPage(QWidget):
             msg, _names = res
             self.ce_status_lbl.setText(msg)
             self.ce_save_btn.setEnabled(True)
-            self._refresh_training_embedders()
+            self.refresh_downloaded_weights()
 
         def _err(msg):
             self.ce_status_lbl.setText(msg)
@@ -1217,18 +1224,20 @@ class TrainingPage(QWidget):
             for c, val in enumerate(
                 (job["order"], job["name"], job["status"], job["target"], job["batch"], job["precision"])
             ):
-                self.queue_table.setItem(r, c, QTableWidgetItem(str(val)))
+                item = self.queue_table.item(r, c)
+                if item is None:
+                    self.queue_table.setItem(r, c, QTableWidgetItem(str(val)))
+                elif item.text() != str(val):
+                    item.setText(str(val))
 
         cur = self.queue_job_combo.currentText()
-        self.queue_job_combo.blockSignals(True)
-        self.queue_job_combo.clear()
-        self.queue_job_combo.addItems(data["choices"])
-        if data["selected"] and data["selected"] in data["choices"]:
-            self.queue_job_combo.setCurrentText(data["selected"])
-        elif cur in data["choices"]:
-            self.queue_job_combo.setCurrentText(cur)
-        self.queue_job_combo.blockSignals(False)
-        self.queue_log_box.setPlainText(data["log"])
+        with QSignalBlocker(self.queue_job_combo):
+            if data["choices"] != [self.queue_job_combo.itemText(i) for i in range(self.queue_job_combo.count())]:
+                self.queue_job_combo.clear()
+                self.queue_job_combo.addItems(data["choices"])
+            self.queue_job_combo.setCurrentText(data["selected"] or cur)
+        if self.queue_log_box.toPlainText() != data["log"]:
+            self.queue_log_box.setPlainText(data["log"])
 
     def set_volume(self, vol: int) -> None:
         self.chk_player.set_volume(vol)

@@ -115,7 +115,7 @@ def _setup_logging() -> tuple[_SafeLogTee, _SafeLogTee]:
     return out_tee, err_tee
 
 
-from PySide6.QtCore import QEasingCurve, QObject, QPropertyAnimation, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QObject, QPropertyAnimation, QSettings, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QCursor, QIcon, QKeySequence, QPainter, QPainterPath, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -130,6 +130,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QStackedWidget,
+    QTabBar,
     QVBoxLayout,
     QWidget,
 )
@@ -145,33 +146,33 @@ from pages.page_tts import TTSPage
 from rvc_backend import RVCBackend
 from theme import (
     ASSETS_DIR,
+    SelectionAccent,
     install_no_wheel_guard,
     load_stylesheet,
     make_badge,
     make_button,
-    make_card,
-    make_divider,
     make_label,
-    make_subcard,
+    motion_enabled,
     set_badge,
+    studio_icon,
 )
 from workers import BackendInitWorker
 
 _DETACHED_THREADS: list[QThread] = []
 
 _ILARIA_LINKS: tuple[tuple[str, str, str], ...] = (
-    ("💖 Ilaria's Ko-Fi Shop ↗", "https://ko-fi.com/ilariaowo", "Support Ilaria on Ko-Fi"),
-    ("💖 Ilaria's RVC Website ↗", "https://ilariarvc.shop/", "Open ilariarvc.shop"),
-    ("💖 Ilaria's Docs ↗", "https://docs.ilariarvc.shop/", "Open Ilaria RVC Documentation"),
+    ("Ilaria's Ko-Fi Shop", "https://ko-fi.com/ilariaowo", "Support Ilaria on Ko-Fi"),
+    ("Ilaria's RVC Website", "https://ilariarvc.shop/", "Open ilariarvc.shop"),
+    ("Ilaria's Docs", "https://docs.ilariarvc.shop/", "Open Ilaria RVC Documentation"),
 )
 
 _NAV_ITEMS: tuple[tuple[str, str], ...] = (
-    ("⚡", "Training"),
-    ("🎙", "Inference"),
-    ("💬", "Text-to-Speech"),
-    ("📦", "Models"),
-    ("🛠", "Advanced Stuff"),
-    ("⚙", "System & Updates"),
+    ("training", "Training"),
+    ("mic", "Inference"),
+    ("speech", "Text-to-Speech"),
+    ("models", "Models"),
+    ("advanced", "Advanced Stuff"),
+    ("system", "System & Updates"),
 )
 
 
@@ -251,26 +252,21 @@ class Studio(QMainWindow):
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        v_pad = 10 if compact else 14
+        v_pad = 10 if compact else 16
         root.setContentsMargins(16, v_pad, 16, v_pad)
-        root.setSpacing(8 if compact else 11)
+        root.setSpacing(11 if compact else 16)
 
         # --- Header ---
         header = QHBoxLayout()
-        header.setSpacing(12)
+        header.setSpacing(10)
         if png.is_file():
             logo = QLabel()
-            logo_sz = 44 if compact else 50
+            logo_sz = 40 if compact else 48
             logo.setFixedSize(logo_sz, logo_sz)
             logo.setPixmap(_rounded_icon_pixmap(png, logo_sz))
             header.addWidget(logo, alignment=Qt.AlignmentFlag.AlignVCenter)
 
-        titles = QVBoxLayout()
-        titles.setSpacing(1)
-        title_row = QHBoxLayout()
-        title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(10)
-        title_row.addWidget(make_label("Ilaria RVC", "compactTitle" if compact else "title"))
+        header.addWidget(make_label("Ilaria RVC", "compactTitle" if compact else "title"))
         self.backend.ensure_paths()
         from ilaria_updater import read_local_version
         try:
@@ -280,16 +276,16 @@ class Studio(QMainWindow):
         self.badge_version = make_badge(
             f"v{self._display_version}" if self._display_version else "Version unavailable", "badge"
         )
-        title_row.addWidget(self.badge_version, 0, Qt.AlignmentFlag.AlignVCenter)
-        title_row.addStretch()
-        titles.addLayout(title_row)
-        titles.addWidget(
-            make_label(
-                "RVC V2 Voice Conversion, Text-to-Speech, Training & Model Studio",
-                "muted",
-            )
-        )
-        header.addLayout(titles, 1)
+        header.addWidget(self.badge_version, 0, Qt.AlignmentFlag.AlignVCenter)
+        header.addSpacing(6)
+        separator = QFrame()
+        separator.setObjectName("headerDivider")
+        separator.setFixedSize(1, 23)
+        header.addWidget(separator)
+        header.addSpacing(6)
+        self.page_heading = make_label("", "pageTitle")
+        header.addWidget(self.page_heading)
+        header.addStretch()
 
         links_row = QHBoxLayout()
         links_row.setSpacing(8)
@@ -301,6 +297,8 @@ class Studio(QMainWindow):
                 "headerLinkBtn",
                 tooltip=tip,
             )
+            btn.setIcon(studio_icon("heart", 14, "#f7a4cd"))
+            btn.setIconSize(QSize(14, 14))
             links_row.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
             self.header_link_buttons.append(btn)
         header.addLayout(links_row)
@@ -308,36 +306,40 @@ class Studio(QMainWindow):
 
         # --- Body: Left Sidebar + Right Page Stack ---
         body = QHBoxLayout()
-        body.setSpacing(12)
+        body.setSpacing(14 if compact else 18)
         root.addLayout(body, 1)
 
         sidebar_card = QFrame()
         sidebar_card.setObjectName("sidebarCard")
-        sidebar_card.setFixedWidth(198 if compact else 218)
+        sidebar_card.setFixedWidth(212 if compact else 226)
         sb_lay = QVBoxLayout(sidebar_card)
-        sb_lay.setContentsMargins(10, 12, 10, 12)
-        sb_lay.setSpacing(8)
+        sb_lay.setContentsMargins(10, 14, 10, 10)
+        sb_lay.setSpacing(10)
 
         sb_lay.addWidget(make_label("WORKSPACE", "sidebarTitle"))
         self.side_nav = QListWidget()
         self.side_nav.setObjectName("sideNav")
         self.side_nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.side_nav.setIconSize(QSize(18, 18))
+        self.side_nav.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.side_nav.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.side_nav.setAccessibleName("Workspace")
         for glyph, title in _NAV_ITEMS:
-            self.side_nav.addItem(QListWidgetItem(f"{glyph}   {title}"))
+            self.side_nav.addItem(QListWidgetItem(studio_icon(glyph), title))
         self.side_nav.currentRowChanged.connect(self._on_nav_changed)
         sb_lay.addWidget(self.side_nav, 1)
 
-        sb_lay.addWidget(make_divider())
-
         # Quick Status Card at bottom of sidebar
-        quick_card, quick_l = make_subcard()
-        quick_l.setContentsMargins(10, 8, 10, 8)
-        quick_l.setSpacing(4)
-        quick_l.addWidget(make_label("Active Session", "subsection"))
-        self.side_voice_lbl = make_label("Voice: None loaded", "muted", word_wrap=True)
-        self.side_device_lbl = make_label("Runtime: Initializing…", "muted", word_wrap=True)
-        quick_l.addWidget(self.side_voice_lbl)
+        quick_card = QFrame()
+        quick_card.setObjectName("sessionCard")
+        quick_l = QVBoxLayout(quick_card)
+        quick_l.setContentsMargins(10, 10, 10, 10)
+        quick_l.setSpacing(7)
+        quick_l.addWidget(make_label("Active session", "subsection"))
+        self.side_voice_lbl = make_label("No voice loaded", "muted", word_wrap=True)
+        self.side_device_lbl = make_label("Detecting device…", "muted", word_wrap=True)
         quick_l.addWidget(self.side_device_lbl)
+        quick_l.addWidget(self.side_voice_lbl)
 
         q_btns = QHBoxLayout()
         q_btns.setSpacing(6)
@@ -349,11 +351,8 @@ class Studio(QMainWindow):
         sb_lay.addWidget(quick_card)
         body.addWidget(sidebar_card)
 
-        right_card, right_lay = make_card("", compact=True)
-        right_lay.setContentsMargins(10, 10, 10, 10)
         self.stack = QStackedWidget()
-        right_lay.addWidget(self.stack, 1)
-        body.addWidget(right_card, 1)
+        body.addWidget(self.stack, 1)
 
         # Instantiate 6 Sidebar Pages (Dashboard + Audio Analyzer grouped in Advanced Stuff)
         self.page_training = TrainingPage(self.backend, self, compact=compact, initial_volume=self._volume)
@@ -362,7 +361,9 @@ class Studio(QMainWindow):
         self.page_models = ModelsPage(self.backend, self, compact=compact)
         self.page_dashboard = DashboardPage(self.backend, self, compact=compact)
         self.page_analyzer = AnalyzerPage(self.backend, self, compact=compact, initial_volume=self._volume)
-        self.page_advanced = AdvancedStuffPage(self.page_dashboard, self.page_analyzer, compact=compact)
+        self.page_advanced = AdvancedStuffPage(
+            self.page_dashboard, self.page_analyzer, backend=self.backend, studio=self, compact=compact,
+        )
         self.page_system = SystemPage(self.backend, self, compact=compact)
 
         self._pages = (
@@ -375,6 +376,8 @@ class Studio(QMainWindow):
         )
         for p in self._pages:
             self.stack.addWidget(p)
+        self._accents = [SelectionAccent(self.side_nav)]
+        self._accents.extend(SelectionAccent(bar) for bar in self.stack.findChildren(QTabBar))
 
         # Wire cross-page signals
         self.page_inference.voice_changed.connect(self._on_voice_changed)
@@ -385,6 +388,8 @@ class Studio(QMainWindow):
         self.page_tts.voice_refresh_requested.connect(self._on_models_or_training_updated)
         self.page_training.model_name_changed.connect(self.page_dashboard.sync_model_name)
         self.page_training.training_finished.connect(self._on_models_or_training_updated)
+        self.page_training.downloads_requested.connect(self._open_training_downloads)
+        self.page_advanced.downloads.models_changed.connect(self.page_training.refresh_downloaded_weights)
         self.page_models.models_changed.connect(self._on_models_or_training_updated)
         self.page_system.restart_requested.connect(self._request_exit_code)
 
@@ -392,31 +397,35 @@ class Studio(QMainWindow):
 
         # --- Bottom Global Progress & Status Bar ---
         bottom_card = QFrame()
-        bottom_card.setObjectName("card")
+        bottom_card.setObjectName("statusBar")
         bottom_lay = QVBoxLayout(bottom_card)
-        bottom_lay.setContentsMargins(14, 9, 14, 9)
+        bottom_lay.setContentsMargins(0, 0, 0, 0)
         bottom_lay.setSpacing(6)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 1000)
         self.progress_bar.setValue(0)
         self.progress_bar.setTextVisible(False)
-        self.progress_bar.setFixedHeight(7)
+        self.progress_bar.setFixedHeight(4)
         bottom_lay.addWidget(self.progress_bar)
 
         self.progress_anim = QPropertyAnimation(self.progress_bar, b"value", self)
-        self.progress_anim.setDuration(200)
+        self.progress_anim.setDuration(145)
         self.progress_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         act_row = QHBoxLayout()
         act_row.setSpacing(8)
-        self.status_label = make_label("Starting Ilaria RVC backend…", "muted")
+        self.metrics_badge = make_badge("Initializing", "badgeWarn")
+        act_row.addWidget(self.metrics_badge)
+        self.status_label = make_label("Starting Ilaria RVC…", "muted")
         self.status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         act_row.addWidget(self.status_label, 1)
 
-        self.metrics_badge = make_badge("Initializing", "badgeWarn")
-        act_row.addWidget(self.metrics_badge)
-        act_row.addWidget(make_button("Console", self._open_console_page))
+        self.progress_readout = make_label("", "brand")
+        act_row.addWidget(self.progress_readout)
+        console = make_button("Console", self._open_console_page)
+        console.setIcon(studio_icon("console", 16))
+        act_row.addWidget(console)
         bottom_lay.addLayout(act_row)
         root.addWidget(bottom_card)
 
@@ -461,11 +470,13 @@ class Studio(QMainWindow):
             self.page_tts,
             self.page_models,
             self.page_dashboard,
+            self.page_advanced.downloads,
             self.page_system,
         ):
             page.on_backend_ready(summary)
 
-        self.set_global_activity("Ready.", 0, "Ready", tone="badgeOk")
+        self.page_advanced.set_active(self.stack.currentWidget() is self.page_advanced)
+        self.set_global_activity(f"{gpu_name}  ·  PyTorch {torch_ver}", 0, "Ready", tone="badgeOk")
         logging.getLogger("ilaria.desktop").info("Ilaria RVC v%s ready on %s (%s).", ver, gpu_name, summary.get("device"))
 
         if self._smoke_test:
@@ -499,8 +510,6 @@ class Studio(QMainWindow):
             self.grab().save(str(out), "PNG")
         if self._screenshot_models_path:
             self.side_nav.setCurrentRow(self.stack.indexOf(self.page_models))
-            if self.page_models.rec_combo.count() > 1:
-                self.page_models.rec_combo.setCurrentIndex(1)
             QApplication.processEvents()
             area = self.page_models.tabs.widget(0)
             if hasattr(area, "verticalScrollBar"):
@@ -523,8 +532,15 @@ class Studio(QMainWindow):
 
     def _on_nav_changed(self, row: int) -> None:
         if 0 <= row < self.stack.count():
+            self.page_heading.setText(_NAV_ITEMS[row][1])
             self.stack.setCurrentIndex(row)
             self.page_advanced.set_active(self.stack.widget(row) is self.page_advanced)
+
+    def _open_training_downloads(self, embedder: str) -> None:
+        page = self.page_advanced
+        page.tabs.setCurrentWidget(page.downloads)
+        self.side_nav.setCurrentRow(self.stack.indexOf(page))
+        page.downloads.focus_download(embedder)
 
     def _on_voice_changed(self, info: dict) -> None:
         sid = info.get("sid", "")
@@ -533,7 +549,7 @@ class Studio(QMainWindow):
         elif info.get("error"):
             self.side_voice_lbl.setText("Voice: Load error")
         else:
-            self.side_voice_lbl.setText("Voice: None loaded")
+            self.side_voice_lbl.setText("No voice loaded")
         self.page_tts.sync_voice_info(info)
 
     def _on_inference_models_refreshed(self, models: list, indexes: list) -> None:
@@ -566,13 +582,20 @@ class Studio(QMainWindow):
 
     def set_progress(self, pct: float) -> None:
         val = max(0, min(1000, int(round(float(pct) * 10.0))))
+        self.progress_readout.setText(f"{val / 10:g}%" if val else "")
+        if self.progress_anim.state() == QPropertyAnimation.State.Running and self.progress_anim.endValue() == val:
+            return
         self.progress_anim.stop()
+        if val <= self.progress_bar.value() or not motion_enabled(self):
+            self.progress_bar.setValue(val)
+            return
         self.progress_anim.setStartValue(self.progress_bar.value())
         self.progress_anim.setEndValue(val)
         self.progress_anim.start()
 
     def set_global_activity(self, status_text: str, pct: float, badge_text: str, tone: str = "badge") -> None:
         self.status_label.setText(status_text)
+        self.status_label.setToolTip(status_text)
         self.set_progress(pct)
         set_badge(self.metrics_badge, badge_text, tone)
 

@@ -1,4 +1,4 @@
-"""Sidebar Page 5: Models Hub (Import, Download, Info, Merge, Convert & Export)."""
+"""Voice model import, download, inspection, merging, conversion and export."""
 from __future__ import annotations
 
 import json
@@ -33,12 +33,15 @@ from theme import (
     make_scroll_tab,
     make_slider_row,
     make_subcard,
+    studio_icon,
 )
 from workers import GeneratorWorker, CallableWorker
 
 
 class WeightFileList(QListWidget):
-    """Select multiple local model files without changing other drop controls."""
+    """Share local file handling between the converter and voice model importer."""
+
+    suffixes = {".pth", ".safetensors", ".onnx"}
 
     def __init__(self):
         super().__init__()
@@ -52,26 +55,85 @@ class WeightFileList(QListWidget):
 
     def add_paths(self, paths):
         existing = {os.path.normcase(path) for path in self.paths()}
+        selected = []
         for path in paths:
             key = os.path.normcase(path)
-            if Path(path).suffix.lower() in {".pth", ".safetensors", ".onnx"} and key not in existing:
-                self.addItem(path)
+            if Path(path).suffix.lower() in self.suffixes and key not in existing:
+                selected.append(path)
                 existing.add(key)
+        self.addItems(selected)
+
+    def _dropped_paths(self, event):
+        for url in event.mimeData().urls():
+            if url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() in self.suffixes:
+                yield url.toLocalFile()
+
+    def _highlight(self, active):
+        if self.property("dragging") != active:
+            self.setProperty("dragging", active)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.viewport().update()
 
     def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-        else:
-            super().dragEnterEvent(event)
+        if not any(self._dropped_paths(event)):
+            event.ignore()
+            return
+        self._highlight(True)
+        self.dragMoveEvent(event)
 
-    dragMoveEvent = dragEnterEvent
+    def dragMoveEvent(self, event):
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+
+    def dragLeaveEvent(self, event):
+        self._highlight(False)
+        super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
-        if event.mimeData().hasUrls():
-            self.add_paths(url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile())
-            event.acceptProposedAction()
-        else:
-            super().dropEvent(event)
+        self._highlight(False)
+        self.add_paths(self._dropped_paths(event))
+        self.dragMoveEvent(event)
+
+
+class ImportFileList(WeightFileList):
+    suffixes = {".pth", ".index", ".zip"}
+    browse_requested = Signal()
+
+    def __init__(self, compact):
+        super().__init__()
+        self.setObjectName("modelDrop")
+        self.setMinimumHeight(130 if compact else 170)
+        self.setMaximumHeight(210)
+        self.setToolTip("Drop voice models, matching indexes or ZIP files here.")
+        self.setAccessibleName("Local voice model files")
+        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.hint = QWidget()
+        self.hint.setObjectName("transparent")
+        self.hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        message = QVBoxLayout(self.hint)
+        message.setSpacing(5)
+        icon = make_label("")
+        icon.setPixmap(studio_icon("upload", size=32).pixmap(32, 32))
+        for widget in (icon, make_label("Drop files here or click to browse", "dropTitle"),
+                       make_label("Voice models (.pth)   ·   Indexes (.index)   ·   ZIP archives", "muted")):
+            message.addWidget(widget, alignment=Qt.AlignmentFlag.AlignCenter)
+        overlay = QVBoxLayout(self.viewport())
+        overlay.setContentsMargins(0, 0, 0, 0)
+        overlay.addWidget(self.hint, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.model().rowsInserted.connect(self._sync_hint)
+        self.model().modelReset.connect(self._sync_hint)
+        self._sync_hint()
+
+    def _sync_hint(self):
+        self.hint.setVisible(self.count() == 0)
+        self.viewport().setCursor(Qt.CursorShape.ArrowCursor if self.count() else Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event):
+        super().mouseReleaseEvent(event)
+        if (not self.count() and event.button() == Qt.MouseButton.LeftButton
+                and self.viewport().rect().contains(event.position().toPoint())):
+            self.browse_requested.emit()
 
 
 class ModelsPage(QWidget):
@@ -102,97 +164,55 @@ class ModelsPage(QWidget):
         scroll, _content, lay = make_scroll_tab(compact)
 
         # Import Local Models
-        imp_card, imp_l = make_subcard("Import Local Models (.zip, .pth, .index)")
-        self.imp_list = QListWidget()
-        self.imp_list.setMinimumHeight(70)
-        self.imp_list.setMaximumHeight(110)
+        imp_card, imp_l = make_subcard()
+        imp_l.addWidget(make_label("Import Local Models", "section"))
+        self.imp_list = ImportFileList(compact)
+        self.imp_list.browse_requested.connect(self._pick_import_files)
         imp_l.addWidget(self.imp_list)
         ib = QHBoxLayout()
         ib.addWidget(make_button("Add Model Files…", self._pick_import_files))
-        ib.addWidget(make_button("Clear", self.imp_list.clear))
+        self.imp_clear = make_button("Clear", self.imp_list.clear)
+        ib.addWidget(self.imp_clear)
         ib.addStretch()
         self.imp_btn = make_button("Import Model Files", self._run_local_import, "primary")
         ib.addWidget(self.imp_btn)
         imp_l.addLayout(ib)
-        self.imp_log = make_label("Select .zip, .pth, or .index files to install into models/.", "muted", word_wrap=True)
+        self.imp_log = make_label("", "muted", word_wrap=True)
+        self.imp_log.hide()
         imp_l.addWidget(self.imp_log)
+        self.imp_list.model().rowsInserted.connect(self._sync_import_buttons)
+        self.imp_list.model().modelReset.connect(self._sync_import_buttons)
         lay.addWidget(imp_card)
 
         # Download Voice Models
-        dl_card, dl_l = make_subcard("Download Voice Models (Hugging Face, Google Drive, MEGA)")
+        dl_card, dl_l = make_subcard()
+        dl_l.addWidget(make_label("Download Voice Models", "section"))
+        dl_l.addWidget(make_label("Paste a public link from Hugging Face, Google Drive or MEGA.", "muted"))
         dl_row = QHBoxLayout()
         self.dl_url_edit = QLineEdit()
-        self.dl_url_edit.setPlaceholderText("Paste a public Hugging Face, Google Drive or MEGA link")
+        self.dl_url_edit.setPlaceholderText("https://")
+        self.dl_url_edit.setAccessibleName("Voice model link")
+        self.dl_url_edit.textChanged.connect(self._sync_import_buttons)
         dl_row.addWidget(self.dl_url_edit, 1)
         self.dl_btn = make_button("Download && Install", self._run_voice_download, "primary")
         dl_row.addWidget(self.dl_btn)
         dl_l.addLayout(dl_row)
         self.dl_log = make_label("", "muted", word_wrap=True)
+        self.dl_log.hide()
         dl_l.addWidget(self.dl_log)
         lay.addWidget(dl_card)
 
-        # Download Embedders
-        em_card, em_l = make_subcard("Download Embedders")
-        em_l.addWidget(
-            make_label(
-                "For most models, start with ContentVec. Optional embedders require RVC v2.",
-                "muted",
-                word_wrap=True,
-            )
-        )
-        em_row = QHBoxLayout()
-        self.em_choice_combo = configure_combo(QComboBox())
-        em_row.addWidget(self.em_choice_combo, 1)
-        self.em_btn = make_button("Download Selected Embedder", self._run_embedder_download, "primary")
-        em_row.addWidget(self.em_btn)
-        em_l.addLayout(em_row)
-        self.em_log = make_label("", "muted", word_wrap=True)
-        em_l.addWidget(self.em_log)
-        lay.addWidget(em_card)
-
-        # Download Pretrained Pairs
-        pt_card, pt_l = make_subcard("Download Pretrained Pairs (G + D for Training)")
-        pt_grid = QGridLayout()
-        pt_grid.setHorizontalSpacing(8)
-        pt_grid.setVerticalSpacing(6)
-        pt_grid.addWidget(make_label("Repo / ZIP / G .pth URL:", "muted"), 0, 0)
-        pt_grid.addWidget(make_label("Matching D .pth URL (optional):", "muted"), 0, 1)
-        self.pt_url_edit = QLineEdit()
-        self.pt_url_edit.setPlaceholderText("https://huggingface.co/author/pretrained")
-        self.pt_d_edit = QLineEdit()
-        self.pt_d_edit.setPlaceholderText("Leave empty for automatic discovery")
-        pt_grid.addWidget(self.pt_url_edit, 1, 0)
-        pt_grid.addWidget(self.pt_d_edit, 1, 1)
-        pt_l.addLayout(pt_grid)
-
-        pt_row = QHBoxLayout()
-        self.pt_btn = make_button("Download Pretrained Pair", self._run_pretrained_download, "primary")
-        self.pt_log = make_label("", "muted", word_wrap=True)
-        pt_row.addWidget(self.pt_btn)
-        pt_row.addWidget(self.pt_log, 1)
-        pt_l.addLayout(pt_row)
-
-        rec_sec = CollapsibleSection("Recommended Pretraineds Catalog", expanded=True)
-        rl = rec_sec.content_layout()
-        rec_row = QHBoxLayout()
-        self.rec_combo = configure_combo(QComboBox())
-        self.rec_combo.currentTextChanged.connect(self._on_recommended_changed)
-        rec_row.addWidget(self.rec_combo, 1)
-        self.rec_btn = make_button("Download Selected (G + D)", self._run_recommended_download, "primary")
-        rec_row.addWidget(self.rec_btn)
-        rl.addLayout(rec_row)
-
-        self.rec_details = FluidMarkdownPanel(
-            "Choose a recommended pretrained to see its sample rate and download files."
-        )
-        rl.addWidget(self.rec_details)
-        self.rec_log = make_label("", "muted", word_wrap=True)
-        rl.addWidget(self.rec_log)
-        pt_l.addWidget(rec_sec)
-        lay.addWidget(pt_card)
-
         lay.addStretch()
         self.tabs.addTab(scroll, "Import && Download")
+        self._sync_import_buttons()
+
+    def _sync_import_buttons(self):
+        available = self.backend.initialized and not (self._worker and self._worker.isRunning())
+        count = self.imp_list.count()
+        self.imp_clear.setEnabled(bool(count))
+        self.imp_btn.setEnabled(bool(available and count))
+        self.dl_btn.setEnabled(bool(available and self.dl_url_edit.text().strip()))
+        self.imp_btn.setText(f"Import {count} Files" if count > 1 else "Import Model Files")
 
     def _build_info_tab(self, compact: bool) -> None:
         scroll, _content, lay = make_scroll_tab(compact)
@@ -402,17 +422,7 @@ class ModelsPage(QWidget):
         self.tabs.addTab(scroll, "Convert && Export")
 
     def on_backend_ready(self, summary: dict) -> None:
-        self.em_choice_combo.clear()
-        self.em_choice_combo.addItems(self.backend.embedder_download_choices())
-        if self.em_choice_combo.findText("spin") >= 0:
-            self.em_choice_combo.setCurrentText("spin")
-
-        rec = self.backend.recommended_pretrained_choices()
-        self.rec_combo.clear()
-        self.rec_combo.addItem("")
-        self.rec_combo.addItems(rec)
-        self.rec_details.set_markdown(self.backend.recommended_pretrained_info(None))
-
+        self._sync_import_buttons()
         self.refresh_model_lists(summary.get("models"), summary.get("indexes"))
 
     def refresh_model_lists(self, models=None, indexes=None) -> None:
@@ -463,11 +473,6 @@ class ModelsPage(QWidget):
         if matched_idx and matched_idx in ex_indexes:
             self.ex_index_combo.setCurrentText(matched_idx)
 
-    def _on_recommended_changed(self, label: str) -> None:
-        if not self.backend.initialized:
-            return
-        self.rec_details.set_markdown(self.backend.recommended_pretrained_info(label or None))
-
     def _on_info_model_changed(self, model: str) -> None:
         if (
             not self.backend.initialized
@@ -501,7 +506,9 @@ class ModelsPage(QWidget):
 
         self._worker.finished_ok.connect(_done)
         self._worker.failed.connect(_err)
+        self._worker.finished.connect(self._sync_import_buttons)
         self._worker.start()
+        self._sync_import_buttons()
 
     def _pick_import_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -510,50 +517,24 @@ class ModelsPage(QWidget):
             str(self.backend.project_root),
             "Model Files (*.zip *.pth *.index);;All Files (*.*)",
         )
-        existing = {self.imp_list.item(i).text() for i in range(self.imp_list.count())}
-        for p in paths:
-            if p not in existing:
-                self.imp_list.addItem(p)
+        self.imp_list.add_paths(paths)
 
     def _run_local_import(self) -> None:
-        paths = [self.imp_list.item(i).text() for i in range(self.imp_list.count())]
+        self.imp_log.show()
         self._run_gen(
             self.backend.import_local_models,
-            (paths,),
+            (self.imp_list.paths(),),
             lambda msg: self.imp_log.setText(str(msg)),
             lambda _last: (self.refresh_model_lists(), self.models_changed.emit()),
         )
 
     def _run_voice_download(self) -> None:
+        self.dl_log.show()
         self._run_gen(
             self.backend.download_voice_models,
             (self.dl_url_edit.text().strip(),),
             lambda msg: self.dl_log.setText(str(msg)),
             lambda _last: (self.refresh_model_lists(), self.models_changed.emit()),
-        )
-
-    def _run_embedder_download(self) -> None:
-        self._run_gen(
-            self.backend.download_embedder,
-            (self.em_choice_combo.currentText(),),
-            lambda msg: self.em_log.setText(str(msg)),
-            lambda _last: self.models_changed.emit(),
-        )
-
-    def _run_pretrained_download(self) -> None:
-        self._run_gen(
-            self.backend.download_pretrained,
-            (self.pt_url_edit.text().strip(), self.pt_d_edit.text().strip()),
-            lambda msg: self.pt_log.setText(str(msg)),
-            lambda _last: self.models_changed.emit(),
-        )
-
-    def _run_recommended_download(self) -> None:
-        self._run_gen(
-            self.backend.download_recommended_pretrained,
-            (self.rec_combo.currentText(),),
-            lambda msg: self.rec_log.setText(str(msg)),
-            lambda _last: self.models_changed.emit(),
         )
 
     def _run_inspect_model(self) -> None:

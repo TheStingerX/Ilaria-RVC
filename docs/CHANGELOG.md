@@ -344,3 +344,12 @@ Extract the ZIP to a new folder and run `Ilaria RVC.exe`. To use the classic Web
 - Stopping a recording loads it into Single Inference or adds it to the Batch input list.
 - Refresh the microphone list after devices change. The selected input is kept when still available.
 - Enabled in-app updating for the NVIDIA desktop build through the 3.0.0.1 updater bridge.
+
+## 3.0.2
+
+- Moved embedder and pretrained downloads to Advanced Stuff > Training Downloads. Search the catalog and filter by sample rate.
+- Redesigned desktop navigation with smoother scrolling, animated panels and a more responsive dashboard.
+- Grouped the four training steps with separate logs and clearer progress, error and save states.
+- Improved model drag and drop and the TTS layout on smaller screens.
+
+Open System & Updates > Updates & App, click Check for Updates, then Download & Restart. From 3.0.1, install the small 3.0.1.1 updater first. Repeat after restart to install 3.0.2. The runtime and personal files stay in place.

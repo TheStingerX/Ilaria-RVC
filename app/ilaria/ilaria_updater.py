@@ -34,8 +34,8 @@ import uuid
 from importlib.metadata import PackageNotFoundError, version as package_version
 import zipfile
 
-CURRENT_VERSION = '3.0.1'
-MANIFEST_URL = 'https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/version-desktop-v2.json'
+CURRENT_VERSION = '3.0.2'
+MANIFEST_URL = 'https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/version-desktop-v3.json'
 LEGACY_MANAGED_FILES = (
     'ILARIA_RVC.py', 'ILARIA_RVC.bat',
     'ilaria_model_import.py', 'ilaria_model_merge.py', 'ilaria_model_info.py',
@@ -52,6 +52,13 @@ EXTENDED_MANAGED_FILES = {'infer/lib/jit/get_synthesizer.py', 'infer/modules/onn
 DESKTOP_PATCH_VERSION = 'ilaria/ilaria_version.json'
 DESKTOP_PATCH_FILES = {
     DESKTOP_PATCH_VERSION,
+    'desktop/theme.py',
+    'desktop/assets/style.qss',
+    'desktop/pages/page_advanced.py',
+    'desktop/pages/page_dashboard.py',
+    'desktop/pages/page_models.py',
+    'desktop/pages/page_training.py',
+    'desktop/pages/page_tts.py',
     'ilaria/ilaria_updater.py',
     'ilaria/ilaria_release_history.py',
     'desktop/pages/page_inference.py',

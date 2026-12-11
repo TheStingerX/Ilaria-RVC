@@ -269,6 +269,7 @@ class TTSPage(QWidget):
 
         # Side-by-side Waveform Players
         players_row = QHBoxLayout()
+        self.players_row = players_row
         players_row.setSpacing(10)
         self.source_player = WaveformAudioPlayer("TTS Source Audio", initial_volume=initial_volume)
         self.rvc_player = WaveformAudioPlayer("RVC Converted Audio", initial_volume=initial_volume)
@@ -286,6 +287,16 @@ class TTSPage(QWidget):
         lay.addWidget(log_card)
 
         lay.addStretch()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # Stack only when the two transport bars would force horizontal scrolling.
+        needed = self.source_player.minimumSizeHint().width() + self.rvc_player.minimumSizeHint().width()
+        direction = QHBoxLayout.Direction
+        self.players_row.setDirection(
+            direction.TopToBottom if self.width() < needed + self.players_row.spacing() + 16
+            else direction.LeftToRight
+        )
 
     def on_backend_ready(self, summary: dict) -> None:
         methods = self.backend.pitch_methods_inference()

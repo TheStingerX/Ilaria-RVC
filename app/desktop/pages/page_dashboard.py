@@ -1,9 +1,9 @@
-"""Sidebar Page 4: Training Dashboard, Live Metrics, TensorBoard & Diagnostic Report."""
+"""Training dashboard, live metrics, TensorBoard and diagnostics in Advanced Stuff."""
 from __future__ import annotations
 
 import webbrowser
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPlainTextEdit,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -35,6 +36,12 @@ class DashboardPage(QWidget):
         self._tb_worker: CallableWorker | None = None
         self._tb_url: str | None = None
         self._plot_pixmap: QPixmap | None = None
+        self._chart_width = 0
+        self._chart_resize = QTimer(self)
+        self._chart_resize.setSingleShot(True)
+        self._chart_resize.timeout.connect(self._render_chart)
+        self._live_keys: tuple[str, ...] = ()
+        self._live_labels: list[QLabel] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -42,17 +49,19 @@ class DashboardPage(QWidget):
         outer.addWidget(scroll, 1)
 
         # Model Selector Bar
-        top_card, top_l = make_subcard("Training Experiment Metrics")
+        top_card, top_l = make_subcard("Training Metrics")
         bar = QHBoxLayout()
-        bar.addWidget(make_label("Experiment / Model:", "muted"))
+        bar.addWidget(make_label("Model", "muted"))
         self.exp_combo = configure_combo(QComboBox())
         self.exp_combo.setEditable(True)
+        self.exp_combo.setAccessibleName("Training model")
+        self.exp_combo.lineEdit().setPlaceholderText("Choose or enter a model name")
         bar.addWidget(self.exp_combo, 1)
         bar.addWidget(make_button("Refresh List", self.refresh_experiments))
         self.refresh_btn = make_button("Refresh Training Metrics", self.refresh_metrics, "primary")
         bar.addWidget(self.refresh_btn)
         top_l.addLayout(bar)
-        self.status_lbl = make_label("Select an experiment or enter Model Name in Training, then click Refresh Training Metrics.", "muted", word_wrap=True)
+        self.status_lbl = make_label("Select a model to view its saved metrics. The live monitor follows the active training run.", "muted", word_wrap=True)
         top_l.addWidget(self.status_lbl)
         lay.addWidget(top_card)
 
@@ -63,19 +72,23 @@ class DashboardPage(QWidget):
         self.live_grid = QGridLayout()
         self.live_grid.setHorizontalSpacing(10)
         self.live_grid.setVerticalSpacing(8)
+        for column in range(3):
+            self.live_grid.setColumnStretch(column, 1)
         live_l.addLayout(self.live_grid)
         lay.addWidget(live_card)
 
         # Charts Card
         chart_card, chart_l = make_subcard("Epoch Duration & Loss Curves")
-        self.chart_lbl = QLabel("No chart loaded yet.")
-        self.chart_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.chart_lbl.setMinimumHeight(240)
+        self.chart_lbl = make_label("Click Refresh Training Metrics to load the charts.", "muted")
+        self.chart_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.chart_lbl.installEventFilter(self)
         chart_l.addWidget(self.chart_lbl)
         lay.addWidget(chart_card)
 
         # Epochs Table Card
         tbl_card, tbl_l = make_subcard("Recent Completed Epochs")
+        self.epoch_hint = make_label("Refresh the metrics to see the last 20 completed epochs.", "muted", word_wrap=True)
+        tbl_l.addWidget(self.epoch_hint)
         self.epoch_table = QTableWidget(0, 4)
         self.epoch_table.setHorizontalHeaderLabels(["Epoch", "Total steps", "Seconds", "Steps/sec"])
         self.epoch_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
@@ -83,6 +96,7 @@ class DashboardPage(QWidget):
         self.epoch_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.epoch_table.setMinimumHeight(140)
         self.epoch_table.setMaximumHeight(220)
+        self.epoch_table.hide()
         tbl_l.addWidget(self.epoch_table)
         lay.addWidget(tbl_card)
 
@@ -122,16 +136,21 @@ class DashboardPage(QWidget):
         self.live_timer = QTimer(self)
         self.live_timer.setInterval(2000)
         self.live_timer.timeout.connect(self.poll_live_metrics)
+        self._first_poll = QTimer(self)
+        self._first_poll.setSingleShot(True)
+        self._first_poll.timeout.connect(self.poll_live_metrics)
 
     def on_backend_ready(self, summary: dict) -> None:
         self.refresh_experiments(summary.get("experiments"))
 
     def set_active(self, active: bool) -> None:
-        if active and self.backend.initialized:
-            self.poll_live_metrics()
-            self.live_timer.start()
-        else:
+        if not active or not self.backend.initialized:
+            self._first_poll.stop()
             self.live_timer.stop()
+        elif not self.live_timer.isActive():
+            # Don't read a log when the user is just passing through to another tab.
+            self._first_poll.start(120)
+            self.live_timer.start()
 
     def sync_model_name(self, name: str) -> None:
         if name:
@@ -158,15 +177,20 @@ class DashboardPage(QWidget):
         def _ok(res):
             status, png_bytes, rows = res
             self.status_lbl.setText(status)
-            if png_bytes:
-                pix = QPixmap()
-                pix.loadFromData(png_bytes)
+            pix = QPixmap()
+            if png_bytes and pix.loadFromData(png_bytes):
                 self._plot_pixmap = pix
+                self._chart_width = 0
+                self.chart_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 self._render_chart()
             else:
                 self._plot_pixmap = None
-                self.chart_lbl.setPixmap(QPixmap())
-                self.chart_lbl.setText("No chart data available yet.")
+                self.chart_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                self.chart_lbl.setText("No chart data yet. Refresh once training has recorded metrics.")
+            self.epoch_hint.setVisible(not rows)
+            self.epoch_table.setVisible(bool(rows))
+            if not rows:
+                self.epoch_hint.setText("No completed epochs recorded yet.")
             self.epoch_table.setRowCount(len(rows))
             for r, row_vals in enumerate(rows):
                 for c, val in enumerate(row_vals):
@@ -182,15 +206,20 @@ class DashboardPage(QWidget):
         self._metrics_worker.start()
 
     def _render_chart(self) -> None:
-        if self._plot_pixmap and not self._plot_pixmap.isNull():
-            target_w = max(460, min(880, self.width() - 80))
-            self.chart_lbl.setPixmap(
-                self._plot_pixmap.scaledToWidth(target_w, Qt.TransformationMode.SmoothTransformation)
-            )
+        if self._plot_pixmap is None:
+            return
+        target_w = max(1, min(880, self.chart_lbl.contentsRect().width()))
+        if target_w != self._chart_width:
+            self._chart_width = target_w
+            self.chart_lbl.setPixmap(self._plot_pixmap.scaledToWidth(target_w, Qt.TransformationMode.SmoothTransformation))
 
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._render_chart()
+    def eventFilter(self, watched, event) -> bool:
+        # Follow the chart's actual available width, including scrollbar changes.
+        if (event.type() == QEvent.Type.Resize and watched is self.chart_lbl
+                and self._plot_pixmap is not None and not self._chart_resize.isActive()
+                and event.size().width() != event.oldSize().width()):
+            self._chart_resize.start(50)
+        return super().eventFilter(watched, event)
 
     def poll_live_metrics(self) -> None:
         if not self.backend.initialized:
@@ -198,23 +227,32 @@ class DashboardPage(QWidget):
         try:
             data = self.backend.get_live_training_metrics(self.exp_combo.currentText().strip())
         except Exception:
-            return
-        self.live_status_lbl.setText(data.get("status", ""))
-
-        while self.live_grid.count():
-            item = self.live_grid.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-
+            data = {"status": "Live metrics are temporarily unavailable. Retrying…"}
+        status = data.get("status", "")
+        if status != self.live_status_lbl.text():
+            self.live_status_lbl.setText(status)
         values = data.get("values") or []
-        for idx, (k, v) in enumerate(values):
-            box, bl = make_subcard()
-            bl.setContentsMargins(10, 8, 10, 8)
-            bl.setSpacing(2)
-            bl.addWidget(make_label(str(k), "muted"))
-            val_lbl = make_label(str(v), "strong", word_wrap=True)
-            bl.addWidget(val_lbl)
-            self.live_grid.addWidget(box, idx // 3, idx % 3)
+        keys = tuple(str(key) for key, _ in values)
+        if keys != self._live_keys:
+            while self.live_grid.count():
+                widget = self.live_grid.takeAt(0).widget()
+                widget.hide()
+                widget.deleteLater()
+            self._live_keys = keys
+            self._live_labels.clear()
+            for idx, key in enumerate(keys):
+                box, layout = make_subcard()
+                layout.setContentsMargins(10, 8, 10, 8)
+                layout.setSpacing(2)
+                layout.addWidget(make_label(key, "muted", word_wrap=True))
+                label = make_label("", "metricValue", word_wrap=True)
+                layout.addWidget(label)
+                self._live_labels.append(label)
+                self.live_grid.addWidget(box, idx // 3, idx % 3)
+        for label, (_, value) in zip(self._live_labels, values):
+            text = str(value)
+            if label.text() != text:
+                label.setText(text)
 
     def _start_tb(self) -> None:
         if not self.backend.initialized or (self._tb_worker and self._tb_worker.isRunning()):
@@ -268,4 +306,5 @@ class DashboardPage(QWidget):
             QApplication.clipboard().setText(txt)
 
     def cleanup(self) -> None:
-        self.live_timer.stop()
+        self.set_active(False)
+        self._chart_resize.stop()
