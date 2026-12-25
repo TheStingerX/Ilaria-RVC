@@ -34,8 +34,8 @@ import uuid
 from importlib.metadata import PackageNotFoundError, version as package_version
 import zipfile
 
-CURRENT_VERSION = '3.0.2'
-MANIFEST_URL = 'https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/version-desktop-v3.json'
+CURRENT_VERSION = '3.1.0'
+MANIFEST_URL = 'https://huggingface.co/TheStinger/Ilaria_RVC/resolve/main/version-desktop-v4.json'
 LEGACY_MANAGED_FILES = (
     'ILARIA_RVC.py', 'ILARIA_RVC.bat',
     'ilaria_model_import.py', 'ilaria_model_merge.py', 'ilaria_model_info.py',
@@ -50,21 +50,32 @@ LEGACY_MANAGED_FILES = (
 MANAGED_FILES = tuple('ilaria/' + name if '/' not in name and name.startswith('ilaria_') else name for name in LEGACY_MANAGED_FILES)
 EXTENDED_MANAGED_FILES = {'infer/lib/jit/get_synthesizer.py', 'infer/modules/onnx/export.py'}
 DESKTOP_PATCH_VERSION = 'ilaria/ilaria_version.json'
-DESKTOP_PATCH_FILES = {
-    DESKTOP_PATCH_VERSION,
-    'desktop/theme.py',
-    'desktop/assets/style.qss',
-    'desktop/pages/page_advanced.py',
-    'desktop/pages/page_dashboard.py',
-    'desktop/pages/page_models.py',
-    'desktop/pages/page_training.py',
-    'desktop/pages/page_tts.py',
-    'ilaria/ilaria_updater.py',
-    'ilaria/ilaria_release_history.py',
-    'desktop/pages/page_inference.py',
-    'desktop/studio.py',
-    'desktop/pages/page_system.py',
-}
+# Permit future application modules without enumerating each new page.
+# Keep the older full-release rules below for rollback of existing journals.
+_PATCH_PATH = re.compile(
+    r'(?:desktop/(?:pages/)?[a-z_][a-z0-9_]{0,80}\.py'
+    r'|desktop/assets/[a-z0-9_][a-z0-9_-]{0,80}\.(?:png|svg|ico|qss)'
+    r'|ilaria/ilaria_[a-z0-9_]{1,60}\.py'
+    r'|infer/(?:lib|modules)/(?:[A-Za-z_][A-Za-z0-9_]{0,60}/){0,4}[A-Za-z_][A-Za-z0-9_]{0,80}\.py'
+    r'|redpanda22/(?:rvc|shared)/(?:[a-z_][a-z0-9_]{0,40}/){0,4}[A-Za-z_][A-Za-z0-9_]{0,80}\.py'
+    r'|i18n/locale/[a-z]{2}_[A-Z]{2}\.json)'
+)
+_PATCH_FIXED = {'redpanda22/LICENSE', 'redpanda22/UPSTREAM.txt', 'redpanda22/requirements.txt',
+                'redpanda22/rvc/configs/22000.json', 'redpanda22/packages-win310.zip', DESKTOP_PATCH_VERSION, 'ILARIA_RVC.py', 'configs/config.py', 'i18n/i18n.py'}
+_RESERVED = re.compile(r'(?:con|prn|aux|nul|com[0-9]|lpt[0-9])', re.I)
+
+
+def _patch_path(name):
+    if not isinstance(name, str):
+        return False
+    if name in _PATCH_FIXED:
+        return True
+    return bool(_PATCH_PATH.fullmatch(name)) and all(
+        not _RESERVED.fullmatch(part.split('.')[0]) and part.lower() != '__pycache__'
+        for part in name.split('/')
+    )
+
+
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 1024 * 1024 * 1024
@@ -92,9 +103,11 @@ def _version(value):
 
 def _release_names(files):
     """Accept clean-folder releases and legacy records without arbitrary paths."""
-    if not isinstance(files, dict) or len(files) > 100:
-        raise UpdaterError('The release must include all supported program files (at most 100 files).')
-    if DESKTOP_PATCH_VERSION in files and set(files) <= DESKTOP_PATCH_FILES:
+    if not isinstance(files, dict) or len(files) > 256:
+        raise UpdaterError('The release must include all supported program files (at most 256 files).')
+    if any(not isinstance(name, str) for name in files) or len({name.casefold() for name in files}) != len(files):
+        raise UpdaterError('Invalid or duplicate release path.')
+    if DESKTOP_PATCH_VERSION in files and all(map(_patch_path, files)):
         return tuple(sorted(set(files) - {DESKTOP_PATCH_VERSION})) + (DESKTOP_PATCH_VERSION,)
     if set(MANAGED_FILES).issubset(files):
         base, pattern, version = MANAGED_FILES, r'ilaria/ilaria_[a-z0-9_]{1,60}\.py', 'ilaria/ilaria_version.json'

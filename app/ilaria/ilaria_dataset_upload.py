@@ -12,6 +12,7 @@ import shutil
 import stat
 import threading
 import time
+from ilaria_upload_retry import open_upload
 import uuid
 import zipfile
 
@@ -74,7 +75,7 @@ def import_dataset(files, root, model_name=''):
                     source = Path(getattr(upload, 'name', upload))
                     original = str(getattr(upload, 'orig_name', '') or source.name).replace('\\', '/')
                     if source.suffix.lower() == '.zip' or Path(original).suffix.lower() == '.zip':
-                        archive = zipfile.ZipFile(source)
+                        archive = open_upload(zipfile.ZipFile, source)
                         archives.append(archive)
                         for info in archive.infolist():
                             name = info.filename.replace('\\', '/')
@@ -112,7 +113,7 @@ def import_dataset(files, root, model_name=''):
                         candidate = '%s_%s%s' % (Path(name).stem, number, suffix)
                         number += 1
                     used.add(candidate.casefold())
-                    reader = archive.open(source) if archive else source.open('rb')
+                    reader = archive.open(source) if archive else open_upload(source.open, 'rb')
                     actual = 0
                     with reader, (stage / candidate).open('xb') as output:
                         while True:

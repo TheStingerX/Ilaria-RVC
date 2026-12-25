@@ -134,6 +134,126 @@ class TrainingPage(QWidget):
         self._build_queue_tab(compact)
         self._build_notifications_tab(compact)
 
+
+    def _build_redpanda(self, layout):
+        card, form = make_subcard("Redpanda VC  •  22,000 Hz")
+        form.addWidget(make_label(
+            "RVC v2   /   HiFi-GAN NSF   /   RMVPE   /   FP32   /   100 frames per second   /   FAISS FlatL2\n"
+            "Uses the Model Name above. Choose a folder with audio or one subfolder per speaker. "
+            "This profile uses its own settings, with no silent files. The first run downloads missing weights.",
+            "muted", word_wrap=True))
+        grid = QGridLayout()
+        def field(i, title, values):
+            if isinstance(values, list):
+                w = QComboBox()
+                w.addItems(values)
+            else:
+                w = QSpinBox()
+                w.setRange(1, values[1])
+                w.setValue(values[0])
+            r, c = divmod(i, 3)
+            grid.addWidget(make_label(title), r*2, c)
+            grid.addWidget(w, r*2+1, c)
+            return w
+        self.rp_embed = field(0, "Embedder", ["contentvec", "spin-v2"])
+        self.rp_base = field(1, "Pretrained pair", ["From scratch", "Legacy Core 3"])
+        self.rp_base.setCurrentText("Legacy Core 3")
+        self._rp_contentvec_pretrained = self.rp_base.currentIndex()
+        self.rp_device = field(2, "Device", ["CUDA 0", "CPU"])
+        self.rp_target = field(3, "Total steps", (10000, 10000000))
+        self.rp_batch = field(4, "Batch size", (1, 64))
+        self.rp_every = field(5, "Save every (steps)", (1000, 10000000))
+        form.addLayout(grid)
+        def restrict(embed):
+            if embed != "contentvec":
+                self._rp_contentvec_pretrained = self.rp_base.currentIndex()
+                self.rp_base.setCurrentIndex(0)
+                self.rp_base.setEnabled(False)
+            else:
+                self.rp_base.setEnabled(True)
+                self.rp_base.setCurrentIndex(self._rp_contentvec_pretrained)
+        self.rp_embed.currentTextChanged.connect(restrict)
+        form.addWidget(make_label("G 0.00005   /   D 0.00001   /   Full MSD + V3   /   Multi-scale mel loss\n"
+            "Checkpoints stay in logs/redpanda22/logs. Resume with the same settings and a higher step target. "
+            "Only the final voice and index are added to Models.", "muted", word_wrap=True))
+        buttons = QHBoxLayout()
+        self.rp_start = make_button("Prepare and Train", lambda: self._run_redpanda(False), "primary")
+        self.rp_resume = make_button("Resume", lambda: self._run_redpanda(True))
+        self.rp_install = make_button("Get Embedder", lambda: self._run_redpanda(None))
+        for button in (self.rp_start, self.rp_resume, self.rp_install):
+            buttons.addWidget(button)
+        form.addLayout(buttons)
+        self.rp_log = QPlainTextEdit()
+        self.rp_log.setReadOnly(True)
+        self.rp_log.setMaximumBlockCount(400)
+        self.rp_log.setMinimumHeight(155)
+        form.addWidget(self.rp_log)
+        layout.addWidget(card)
+        self.rp_card = card
+        card.hide()
+
+    def _show_rate_profile(self):
+        rp = self.sr_combo.currentText() == "22k"
+        self.rp_card.setVisible(rp)
+        for widget in self._classic_controls:
+            widget.setVisible(not rp)
+        if rp:
+            self._classic_logs = (not self.log_choice.isHidden(), not self.step_logs.isHidden())
+            self.log_choice.hide()
+            self.step_logs.hide()
+        elif hasattr(self, "_classic_logs"):
+            self.log_choice.setVisible(self._classic_logs[0])
+            self.step_logs.setVisible(self._classic_logs[1])
+            del self._classic_logs
+        for i in (2, 3):
+            self.tabs.setTabEnabled(i, not rp)
+        return rp
+
+    def _run_redpanda(self, resume):
+        if (not self.backend.initialized or self._step_worker or self.backend.gate.is_busy()
+                or (self.backend.training_queue and self.backend.training_queue.blocks_manual())):
+            self.rp_log.appendPlainText("Wait for the current operation to finish.")
+            return
+        from ilaria_redpanda import run, get_embedder
+        embed = self.rp_embed.currentText()
+        if resume is None:
+            action, args = get_embedder, (embed,)
+        else:
+            action = run
+            args = (self.model_name_edit.text().strip(), self.dataset_edit.text().strip(), embed,
+                    self.rp_target.value(), self.rp_batch.value(), self.rp_every.value(),
+                    self.rp_device.currentText(), self.rp_base.currentIndex() == 1, resume)
+        self.rp_log.clear()
+        for i in range(1, self.tabs.count()):
+            self.tabs.setTabEnabled(i, False)
+        for button in (self.rp_start, self.rp_resume, self.rp_install):
+            button.setEnabled(False)
+        self.model_name_edit.setEnabled(False)
+        self.sr_combo.setEnabled(False)
+        self.btn_stop.setEnabled(False)
+        options = {} if resume is None else dict(spawn=self.backend.gate.process, python=self.backend.python_executable)
+        worker = GeneratorWorker(self.backend.gate.track(action, "Redpanda 22 kHz"), *args, parent=self, **options)
+        self._step_worker = worker
+        worker.update.connect(self.rp_log.appendPlainText)
+        worker.failed.connect(self.rp_log.appendPlainText)
+        worker.finished.connect(self._release_redpanda)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _release_redpanda(self):
+        self._step_worker = None
+        for i in range(self.tabs.count()):
+            self.tabs.setTabEnabled(i, True)
+        for button in (self.rp_start, self.rp_resume, self.rp_install):
+            button.setEnabled(True)
+        self.model_name_edit.setEnabled(True)
+        self.sr_combo.setEnabled(True)
+        self.tabs.setTabEnabled(2, False)
+        self.tabs.setTabEnabled(3, False)
+        self.btn_stop.setEnabled(True)
+
+
+
     def _build_settings_tab(self, compact: bool) -> None:
         scroll, _content, lay = make_scroll_tab(compact)
 
@@ -169,18 +289,20 @@ class TrainingPage(QWidget):
         a_grid = QGridLayout()
         a_grid.setHorizontalSpacing(10)
         a_grid.setVerticalSpacing(6)
-        a_grid.addWidget(make_label("Sample Rate", "muted"), 0, 0)
+        rate_card, rate_layout = make_subcard("Sample Rate")
+        lay.addWidget(rate_card)
         a_grid.addWidget(make_label("Vocoder", "muted"), 0, 1)
         a_grid.addWidget(make_label("Index Algorithm", "muted"), 0, 2)
 
         self.sr_combo = configure_combo(QComboBox())
-        self.sr_combo.addItems(["32k", "40k", "44.1k", "48k"])
-        self.sr_combo.setToolTip("44.1 kHz uses RefineGAN with Pitch Guidance.")
+        self.sr_combo.addItems(["32k", "40k", "44.1k", "48k", "22k"])
+        self.sr_combo.setToolTip("22 kHz activates Redpanda. 44.1 kHz uses RefineGAN with Pitch Guidance.")
         self.vocoder_combo = configure_combo(QComboBox())
         self.vocoder_combo.addItems(["HiFi-GAN", "MRF HiFi-GAN", "RefineGAN"])
         self.index_algo_combo = configure_combo(QComboBox())
         self.index_algo_combo.addItems(["Auto", "Faiss", "KMeans"])
-        a_grid.addWidget(self.sr_combo, 1, 0)
+        rate_layout.addWidget(self.sr_combo)
+        self._build_redpanda(lay)
         a_grid.addWidget(self.vocoder_combo, 1, 1)
         a_grid.addWidget(self.index_algo_combo, 1, 2)
         arch_l.addLayout(a_grid)
@@ -355,6 +477,7 @@ class TrainingPage(QWidget):
         gpu_l.addLayout(self.gpu_devices_layout)
         lay.addWidget(gpu_card)
 
+        self._classic_controls = (*self._steps, self.btn_stop, arch_card, prm_card, pp_card, gpu_card)
         # Wire reactive control sync
         self.sr_combo.currentIndexChanged.connect(self._on_sample_rate_changed)
         self.vocoder_combo.currentIndexChanged.connect(self._on_vocoder_changed)
@@ -660,6 +783,8 @@ class TrainingPage(QWidget):
             combo.setVisible(bool(upd["visible"]))
 
     def _on_sample_rate_changed(self, *_args) -> None:
+        if self._syncing_controls or self._show_rate_profile():
+            return
         if self._syncing_controls or not self.backend.initialized:
             return
         rate = self.sr_combo.currentText()
@@ -696,6 +821,8 @@ class TrainingPage(QWidget):
         self._sync_training_controls()
 
     def _sync_training_controls(self, *_args) -> None:
+        if self.sr_combo.currentText() == "22k":
+            return
         if self._syncing_controls or not self.backend.initialized:
             return
         self._syncing_controls = True
@@ -714,7 +841,7 @@ class TrainingPage(QWidget):
                 method=self.f0_method_combo.currentText(),
                 preview=self.preview_enabled_sw.isChecked(),
             )
-            rate_update = {**res["rate"], "choices": ["32k", "40k", "44.1k", "48k"]}
+            rate_update = {**res["rate"], "choices": ["32k", "40k", "44.1k", "48k", "22k"]}
             self._apply_combo_update(self.sr_combo, rate_update)
             if "value" in res["pitch"]:
                 self.pitch_guidance_sw.setChecked(bool(res["pitch"]["value"]))
@@ -798,6 +925,7 @@ class TrainingPage(QWidget):
             button.setProperty("running", step == index)
             button.style().unpolish(button)
             button.style().polish(button)
+        self.sr_combo.setEnabled(not step)
         self.btn_stop.setEnabled(step in (0, 4))
         if step:
             self._show_step_log(step).setPlainText("Starting…")

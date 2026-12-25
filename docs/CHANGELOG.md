@@ -353,3 +353,13 @@ Extract the ZIP to a new folder and run `Ilaria RVC.exe`. To use the classic Web
 - Improved model drag and drop and the TTS layout on smaller screens.
 
 Open System & Updates > Updates & App, click Check for Updates, then Download & Restart. From 3.0.1, install the small 3.0.1.1 updater first. Repeat after restart to install 3.0.2. The runtime and personal files stay in place.
+
+## 3.1.0
+
+- Select 22k under Training > Sample Rate to activate native Redpanda VC training at 22,000 Hz. Other sample rates keep their settings.
+- Legacy Core 3 is selected by default with ContentVec. Choose From scratch to skip the pretrained download. Spin-v2 trains from scratch.
+- Train in FP32 with RMVPE, multiple speakers, step checkpoints, Resume and automatic FAISS index creation. Start with batch size 1 on a 12 GB GPU.
+- Load compatible Redpanda voices in Single and Batch Inference and export to ONNX. Tested on CPU and NVIDIA CUDA for RVC v2 HiFi-GAN NSF. ONNX tested on CPU only.
+- Save epoch and step counts in new voice exports and retry uploads when Windows temporarily locks a file.
+
+In System & Updates > Updates & App, choose Check for Updates, then Download & Restart. From 3.0.2, install 3.0.2.1 first and repeat after restart for 3.1.0. Earlier 3.0.x installations may need additional checks. This patch keeps your existing runtime. The first 22k run downloads missing weights and verifies them before use.

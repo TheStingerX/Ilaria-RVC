@@ -23,16 +23,33 @@ def export_onnx(ModelPath, ExportedPath):
 
     device = "cpu"  # 导出时设备（不影响使用模型）
 
-    net_g = SynthesizerTrnMsNSFsidM(
-        *cpt["config"], is_half=False, version=cpt.get("version", "v1")
-    )  # fp32导出（C++要支持fp16必须手动将内存重新排列所以暂时不用fp16）
-    from ilaria_onnx_compat import prepare_onnx_trace
+    if cpt["config"][-1] == 22000:
+        from ilaria_redpanda import generator
 
-    prepare_onnx_trace(net_g)
-    net_g.eval()
-    del net_g.enc_q
-    weights = {key: value for key, value in cpt["weight"].items() if not key.startswith("enc_q.")}
-    net_g.load_state_dict(weights_for_runtime(weights), strict=True)
+        class Native22(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.model = generator(cpt)
+
+            def forward(self, phone, phone_lengths, pitch, pitchf, ds, rnd):
+                g = self.model.emb_g(ds).unsqueeze(-1)
+                mean, logs, mask = self.model.enc_p(phone, pitch, phone_lengths, None)
+                latent = (mean + torch.exp(logs) * rnd * 0.66666) * mask
+                z = self.model.flow(latent, mask, g=g, reverse=True)
+                return self.model.dec(z * mask, pitchf, g=g)
+
+        net_g = Native22().eval()
+    else:
+        net_g = SynthesizerTrnMsNSFsidM(
+            *cpt["config"], is_half=False, version=cpt.get("version", "v1")
+        )  # fp32导出（C++要支持fp16必须手动将内存重新排列所以暂时不用fp16）
+        from ilaria_onnx_compat import prepare_onnx_trace
+
+        prepare_onnx_trace(net_g)
+        net_g.eval()
+        del net_g.enc_q
+        weights = {key: value for key, value in cpt["weight"].items() if not key.startswith("enc_q.")}
+        net_g.load_state_dict(weights_for_runtime(weights), strict=True)
     input_names = ["phone", "phone_lengths", "pitch", "pitchf", "ds", "rnd"]
     output_names = [
         "audio",

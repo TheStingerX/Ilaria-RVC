@@ -287,7 +287,7 @@ class Pipeline(object):
             # npy = big_npy[I.squeeze()]
 
             score, ix = index.search(npy, k=8)
-            weight = np.square(1 / score)
+            weight = np.square(1 / np.maximum(score, 1e-12))
             weight /= weight.sum(axis=1, keepdims=True)
             npy = np.sum(big_npy[ix] * np.expand_dims(weight, axis=2), axis=1)
 
@@ -359,9 +359,13 @@ class Pipeline(object):
                 import faiss
 
                 index = faiss.read_index(file_index)
+                if tgt_sr == 22000 and (index.d != 768 or index.ntotal < 8):
+                    raise ValueError("Redpanda requires a 768-dimensional index with at least eight vectors.")
                 # big_npy = np.load(file_big_npy)
                 big_npy = index.reconstruct_n(0, index.ntotal)
-            except:
+            except Exception:
+                if tgt_sr == 22000:
+                    raise
                 traceback.print_exc()
                 index = big_npy = None
         else:

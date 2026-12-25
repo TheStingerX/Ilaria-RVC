@@ -751,6 +751,7 @@ def train_and_evaluate(
                         epoch,
                         hps.version,
                         hps,
+                        steps=global_step,
                     ),
                 )
             )
@@ -795,7 +796,7 @@ def train_and_evaluate(
                 else:
                     ckpt = net_g.module.state_dict() if hasattr(net_g, "module") else net_g.state_dict()
                 final_result = savee(ckpt, hps.sample_rate, hps.if_f0, hps.name,
-                                     completed_epoch, hps.version, hps)
+                                     completed_epoch, hps.version, hps, steps=global_step)
                 if final_result != "Success.":
                     raise RuntimeError(str(final_result))
             except Exception as error:

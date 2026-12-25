@@ -21,6 +21,7 @@ import shutil
 import stat
 import tempfile
 import time
+from ilaria_upload_retry import open_upload
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 from urllib.request import Request, HTTPCookieProcessor, HTTPRedirectHandler, build_opener
@@ -89,7 +90,7 @@ def _accepted(name):
 
 def _hash(path):
     digest = hashlib.sha256()
-    with open(path, "rb") as stream:
+    with open_upload(open, path, "rb") as stream:
         for chunk in iter(lambda: stream.read(CHUNK), b""):
             digest.update(chunk)
     return digest.digest()
@@ -98,7 +99,7 @@ def _hash(path):
 def _zip_manifest(path):
     selected = []
     seen = set()
-    with ZipFile(path) as archive:
+    with open_upload(ZipFile, path) as archive:
         members = archive.infolist()
         if len(members) > 20000:
             raise ImportProblem("The ZIP contains too many entries.")
@@ -196,7 +197,7 @@ def _install_events(items, root, staged_roots=()):
                     continue
             with destination.open("xb") as output:
                 created.append(destination)
-                with source.open("rb") as input_stream:
+                with open_upload(source.open, "rb") as input_stream:
                     while True:
                         chunk = input_stream.read(CHUNK)
                         if not chunk:
@@ -266,7 +267,7 @@ def _import_events(files, root, owned_upload_root=None):
                 completed_bytes += path.stat().st_size
                 yield 5 + 40 * completed_bytes / max(1, total_bytes), "Prepared file: " + name, False
                 continue
-            with ZipFile(path) as archive:
+            with open_upload(ZipFile, path) as archive:
                 for internal, filename, size in manifest:
                     target = stage / ("model-%s" % len(items))
                     with archive.open(internal) as src, target.open("wb") as dest:

@@ -1,0 +1,5 @@
+https://github.com/redpanda343/Redpanda-vc/tree/213bcccf1f0dae03acae1e7a96a6f25281565011
+MIT, see LICENSE. Adapted for Ilaria RVC.
+Legacy Core 3 (optional, not redistributed): https://huggingface.co/lyery/Legacy_Core_3/tree/0bf280dd3ce92356cd16d4954a37a15f4235d9ca (MIT on model card).
+Uses local verified embedders, training memory telemetry and a steps alias in exports.
+Install requirements with the app runtime using pip --no-deps --target assets/redpanda22/packages from app/.

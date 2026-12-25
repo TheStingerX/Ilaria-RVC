@@ -764,6 +764,28 @@ def check_saved_training_sample_rate(exp_dir, sample_rate):
         )
 
 
+def redpanda_training(name, folder, embed, steps, batch, interval, device, base, mode):
+    from ilaria_redpanda import run, get_embedder
+    if training_queue.blocks_manual():
+        yield "Pause the training queue before starting Redpanda."
+        return
+    lines = []
+    try:
+        if mode == "Get embedder":
+            stream = get_embedder(embed)
+        else:
+            stream = run(name.strip(), folder, embed, int(steps), int(batch), int(interval),
+                         device, base == "Legacy Core 3", mode == "Resume", spawn=Popen)
+        for line in stream:
+            lines = lines[-14:] + [line]
+            yield "\n".join(lines)
+    except Exception as exc:
+        yield "\n".join(lines + [str(exc)])
+
+
+redpanda_training = update_operation_gate.track(redpanda_training, "Redpanda 22 kHz")
+
+
 def preprocess_dataset(trainset_dir, exp_dir, sr, n_p):
     if globals().get("training_queue") is not None and training_queue.blocks_manual():
         yield "Error: The training queue is running. Pause it before starting a manual step."
@@ -1296,11 +1318,13 @@ def install_converted_model(result):
 def update_training_controls(version, vocoder, rate, pitch, embedder, target, cache,
                              precision, pretrain, generator, discriminator, method, preview):
     from ilaria_training_controls import control_updates
-    return control_updates(now_dir, version, vocoder, rate, pitch, embedder, target,
+    if rate == "22k":
+        return tuple(gr.update() for _ in range(20))
+    updates = control_updates(now_dir, version, vocoder, rate, pitch, embedder, target,
         cache, precision, pretrain, generator, discriminator, method, preview,
         cuda=torch.cuda.is_available(), no_value=i18n("否"), gpu_pitch=F0GPUVisible)
-
-
+    updates[0]["choices"].append("22k")
+    return updates
 
 
 
@@ -3219,94 +3243,10 @@ with gr.Blocks(title="♡  ILARIA RVC ♡", css=ILARIARVC_CSS, analytics_enabled
                 with gr.Row():
                     sr2 = gr.Radio(
                         label=i18n("Sample Rate"),
-                        choices=["32k", "40k", "48k"],
+                        choices=["32k", "40k", "48k", "22k"],
                         value="32k",
                         interactive=True,
                     )
-                    if_f0_3 = gr.Radio(
-                        label=i18n("Pitch Guidance"),
-                        choices=[True, False],
-                        value=True,
-                        interactive=True,
-                    )
-                    np7 = gr.Slider(
-                        minimum=1,
-                        maximum=MAX_CPU_THREADS,
-                        step=1,
-                        label=i18n("CPU Threads"),
-                        value=CPU_THREADS,
-                        interactive=True,
-                    )
-                with gr.Row():
-                    training_vocoder = gr.Radio(label="Vocoder", choices=["HiFi-GAN", "MRF HiFi-GAN", "RefineGAN"], value="HiFi-GAN", interactive=True)
-                    from ilaria_embedders import training_embedder_choices, validate_training_embedder
-
-                    training_embedder = gr.Dropdown(
-                        label="Embedder Model", choices=training_embedder_choices(now_dir, "v2"),
-                        value="contentvec", interactive=True,
-                    )
-                    refresh_training_embedders = gr.Button("Refresh installed embedders")
-                training_embedder_availability = gr.Textbox(
-                    label="Embedder Availability", value="ContentVec is included.", interactive=False,
-                )
-
-                def describe_training_embedder(version, selected):
-                    try:
-                        validate_training_embedder(now_dir, selected, version)
-                    except ValueError as error:
-                        return str(error)
-                    return f"{selected} is installed."
-
-                training_embedder.change(
-                    describe_training_embedder, [version19, training_embedder], [training_embedder_availability],
-                    queue=False, show_progress=False,
-                )
-                refresh_training_embedders.click(
-                    describe_training_embedder, [version19, training_embedder], [training_embedder_availability],
-                    queue=False, show_progress=False,
-                )
-                with gr.Accordion("Custom Embedder", open=False, elem_id="training-embedder-upload"):
-                    gr.Markdown("Upload the HuBERT weights and config.json for an RVC v2 model.")
-                    training_embedder_folder = gr.Textbox(label="Folder Name")
-                    with gr.Row():
-                        training_embedder_weights = gr.File(label="Upload .bin", file_types=["file"])
-                        training_embedder_config = gr.File(label="Upload config.json", file_types=["file"])
-                    save_training_embedder = gr.Button("Save custom embedder", variant="primary")
-                    training_embedder_status = gr.Textbox(label="Embedder Import Status", interactive=False)
-
-                def install_training_embedder(version, folder, weights, configuration):
-                    if version != "v2":
-                        return "Select RVC v2 to use a custom embedder.", gr.update()
-                    status, installed = save_custom_embedder(folder, weights, configuration)
-                    if not installed:
-                        return status, gr.update()
-                    return status, refresh_embedder_choices(version, "custom:" + installed)
-
-                def refresh_embedder_choices(version, selected):
-                    choices = training_embedder_choices(now_dir, version)
-                    return gr.update(choices=choices, value=selected if selected in choices else "contentvec")
-                refresh_training_embedders.click(
-                    refresh_embedder_choices, [version19, training_embedder], [training_embedder],
-                    queue=False, show_progress=False,
-                )
-                save_training_embedder.click(
-                    update_operation_gate.track(install_training_embedder, "embedder installation"),
-                    [version19, training_embedder_folder, training_embedder_weights, training_embedder_config],
-                    [training_embedder_status, training_embedder],
-                )
-                gr.Markdown(TRAINING_ASSET_RECOMMENDATION, elem_id="training-asset-recommendation")
-                silent_training_files = gr.Slider(minimum=0, maximum=10, value=2, step=1, label="Silent training files", interactive=True)
-                index_algorithm_control = gr.Radio(label="Index Algorithm", choices=["Auto", "Faiss", "KMeans"], value="Auto", interactive=True)
-                gr.Markdown("MRF HiFi-GAN requires RVC v2 and Pitch Guidance at 32, 40, or 48 kHz. RefineGAN requires RVC v2, 32, 40 or 44.1 kHz and Pitch Guidance. Use a compatible pretrained pair or choose None to train from scratch. Download optional embedders from Other before feature extraction. Use a new Model Name when changing embedders. Steps is an alternative to epochs; Save frequency still counts epochs. Cache data to GPU must be No for Steps.", elem_id="training-options-help")
-                training_precision = gr.Radio(label="Training Precision", choices=startup_training_precisions,
-                                              value=startup_training_precision, interactive=manual_training_precision is not None and len(startup_training_precisions) > 1)
-                training_precision_automatic = gr.Checkbox(label="Automatic training precision",
-                                                          value=manual_training_precision is None)
-                change_saved_training_precision = gr.Checkbox(label="Allow changing precision for saved training", value=False)
-                training_precision_status = gr.Markdown(
-                    startup_training_precision + (" (Automatic)" if manual_training_precision is None else " (Manual)")
-                    + (" | BF16 requires native support on every selected CUDA GPU." if "BF16" not in startup_training_precisions else "")
-                )
                 with gr.Row():
                     with gr.Column(scale=1):
                         trainset_dir4 = gr.Textbox(
@@ -3323,192 +3263,297 @@ with gr.Blocks(title="♡  ILARIA RVC ♡", css=ILARIARVC_CSS, analytics_enabled
                                 refresh_datasets_button = gr.Button("Refresh datasets", variant="primary")
                                 remove_dataset_button = gr.Button("Delete selected dataset", variant="secondary")
                             dataset_removal_log = gr.Textbox(label="Dataset Removal Log", lines=2, max_lines=3, interactive=False)
-                spk_id5 = gr.Slider(
-                    minimum=0,
-                    maximum=4,
-                    step=1,
-                    label=i18n("Speaker ID"),
-                    value=0,
-                    interactive=True,
-                )
-                gr.Markdown("Pitch extraction estimates how high or low the voice sounds. RMVPE is the default and recommended for most cases.", elem_id="pitch-algorithm-help")
-                with gr.Row():
-                    f0method8 = gr.Radio(
-                        label="Pitch extraction algorithm",
-                        choices=["rmvpe", "swift", "beatrice", "fcpe", "parselmouth", "harvest", "dio", "rmvpe_gpu"],
-                        value="rmvpe",
-                        interactive=True,
-                    )
-                    gpus_rmvpe = gr.Textbox(
-                        label=i18n(
-                            "0-0-2 runs TWO processes on GPU 0 & ONE on GPU 2 (rmvpe_gpu)"
-                        ),
-                        value="%s-%s" % (gpus, gpus),
-                        interactive=True,
-                        visible=False,
-                    )
-                with gr.Row():
-                    save_epoch10 = gr.Slider(
-                        minimum=1,
-                        maximum=1000,
-                        step=1,
-                        label=i18n("Save frequency"),
-                        value=100,
-                        interactive=True,
-                    )
-                    total_epoch11 = gr.Slider(
-                        minimum=2,
-                        maximum=1000,
-                        step=1,
-                        label=i18n("Total Epochs"),
-                        value=300,
-                        interactive=True,
-                    )
-                    training_total_steps = gr.Slider(minimum=1, maximum=1000000, step=1, label="Total Steps", value=10000, visible=False, interactive=True)
-                    batch_size12 = gr.Slider(
-                        minimum=1,
-                        maximum=64,
-                        step=1,
-                        label=i18n("Batch Size"),
-                        value=default_batch_size,
-                        interactive=True,
-                    )
-                with gr.Row():
-                    training_target_mode = gr.Radio(label="Training Target", choices=["Epochs", "Steps"], value="Epochs", interactive=True)
-                    if_save_latest13 = gr.Radio(
-                        label=i18n("Save last ckpt as final Model"),
-                        choices=[i18n("是"), i18n("否")],
-                        value=i18n("是"),
-                        interactive=True,
-                    )
-                    if_cache_gpu17 = gr.Radio(
-                        label=i18n("Cache data to GPU"),
-                        choices=[i18n("是"), i18n("否")],
-                        value=i18n("否"),
-                        interactive=True,
-                    )
-                    if_save_every_weights18 = gr.Radio(
-                        label=i18n("Create model at save frequency"),
-                        choices=[i18n("是"), i18n("否")],
-                        value=i18n("否"),
-                        interactive=True,
-                    )
-                with gr.Group(elem_id="pretrained-picker"):
-                    from ilaria_pretrain_selector import pretrain_choices, AUTO
+                with gr.Column(visible=False) as rp_panel:
+                    gr.Markdown("**Redpanda 22 kHz** - FAISS FlatL2. Uses Model Name and Path to Dataset above. Use one subfolder per speaker. "
+                                "Separate profile with RVC v2, HiFi-GAN NSF, RMVPE, FP32 and zero silent files. "
+                                "Downloads missing weights on first use. Checkpoints are saved in logs/redpanda22/logs.")
                     with gr.Row():
-                        with gr.Column(scale=4, min_width=240):
-                            pretrain_selector = gr.Dropdown(label="Pretrained model (G + D)", choices=pretrain_choices(now_dir, "32k", True, "v2", "HiFi-GAN"), value=AUTO, interactive=True)
-                        with gr.Column(scale=1, min_width=160):
-                            pretrain_refresh = gr.Button("Refresh pretrained list", variant="primary")
-                    pretrain_status = gr.Textbox(label="Pretrained Log", lines=2, max_lines=3, interactive=False)
-                    pretrained_G14 = gr.State(value="")
-                    pretrained_D15 = gr.State(value="")
-                with gr.Row():
-                    gpus6 = gr.Textbox(
-                        label=i18n("GPU ID's ex: 0-2 Uses GPU's 0 & 2"),
-                        value=gpus,
+                        rp_mode = gr.Radio(["Prepare and train", "Resume", "Get embedder"], value="Prepare and train", label="Action")
+                        rp_device = gr.Radio(["CUDA 0", "CPU"], value="CUDA 0", label="Device")
+                    with gr.Row():
+                        rp_embed = gr.Radio(["contentvec", "spin-v2"], value="contentvec", label="Embedder")
+                        rp_pre = gr.Radio(["From scratch", "Legacy Core 3"], value="Legacy Core 3", label="Pretrained pair")
+                    rp_embed.change(lambda x: gr.update(value="Legacy Core 3" if x=="contentvec" else "From scratch", interactive=x=="contentvec"), rp_embed, rp_pre)
+                    with gr.Row():
+                        rp_steps = gr.Number(label="Total steps", value=10000, precision=0)
+                        rp_batch = gr.Slider(1,64,value=1,step=1,label="Batch size")
+                        rp_interval = gr.Number(label="Save every (steps)", value=1000, precision=0)
+                    rp_start = gr.Button("Run Redpanda 22 kHz", variant="primary")
+                    rp_output = gr.Textbox(label="Redpanda log", interactive=False, lines=6)
+                    rp_start.click(redpanda_training, [exp_dir1, trainset_dir4, rp_embed, rp_steps, rp_batch,
+                                   rp_interval, rp_device, rp_pre, rp_mode], rp_output)
+                with gr.Column() as classic_settings:
+                    with gr.Row():
+                        if_f0_3 = gr.Radio(
+                            label=i18n("Pitch Guidance"),
+                            choices=[True, False],
+                            value=True,
+                            interactive=True,
+                        )
+                        np7 = gr.Slider(
+                            minimum=1,
+                            maximum=MAX_CPU_THREADS,
+                            step=1,
+                            label=i18n("CPU Threads"),
+                            value=CPU_THREADS,
+                            interactive=True,
+                        )
+                    with gr.Row():
+                        training_vocoder = gr.Radio(label="Vocoder", choices=["HiFi-GAN", "MRF HiFi-GAN", "RefineGAN"], value="HiFi-GAN", interactive=True)
+                        from ilaria_embedders import training_embedder_choices, validate_training_embedder
+
+                        training_embedder = gr.Dropdown(
+                            label="Embedder Model", choices=training_embedder_choices(now_dir, "v2"),
+                            value="contentvec", interactive=True,
+                        )
+                        refresh_training_embedders = gr.Button("Refresh installed embedders")
+                    training_embedder_availability = gr.Textbox(
+                        label="Embedder Availability", value="ContentVec is included.", interactive=False,
+                    )
+
+                    def describe_training_embedder(version, selected):
+                        try:
+                            validate_training_embedder(now_dir, selected, version)
+                        except ValueError as error:
+                            return str(error)
+                        return f"{selected} is installed."
+
+                    training_embedder.change(
+                        describe_training_embedder, [version19, training_embedder], [training_embedder_availability],
+                        queue=False, show_progress=False,
+                    )
+                    refresh_training_embedders.click(
+                        describe_training_embedder, [version19, training_embedder], [training_embedder_availability],
+                        queue=False, show_progress=False,
+                    )
+                    with gr.Accordion("Custom Embedder", open=False, elem_id="training-embedder-upload"):
+                        gr.Markdown("Upload the HuBERT weights and config.json for an RVC v2 model.")
+                        training_embedder_folder = gr.Textbox(label="Folder Name")
+                        with gr.Row():
+                            training_embedder_weights = gr.File(label="Upload .bin", file_types=["file"])
+                            training_embedder_config = gr.File(label="Upload config.json", file_types=["file"])
+                        save_training_embedder = gr.Button("Save custom embedder", variant="primary")
+                        training_embedder_status = gr.Textbox(label="Embedder Import Status", interactive=False)
+
+                    def install_training_embedder(version, folder, weights, configuration):
+                        if version != "v2":
+                            return "Select RVC v2 to use a custom embedder.", gr.update()
+                        status, installed = save_custom_embedder(folder, weights, configuration)
+                        if not installed:
+                            return status, gr.update()
+                        return status, refresh_embedder_choices(version, "custom:" + installed)
+
+                    def refresh_embedder_choices(version, selected):
+                        choices = training_embedder_choices(now_dir, version)
+                        return gr.update(choices=choices, value=selected if selected in choices else "contentvec")
+                    refresh_training_embedders.click(
+                        refresh_embedder_choices, [version19, training_embedder], [training_embedder],
+                        queue=False, show_progress=False,
+                    )
+                    save_training_embedder.click(
+                        update_operation_gate.track(install_training_embedder, "embedder installation"),
+                        [version19, training_embedder_folder, training_embedder_weights, training_embedder_config],
+                        [training_embedder_status, training_embedder],
+                    )
+                    gr.Markdown(TRAINING_ASSET_RECOMMENDATION, elem_id="training-asset-recommendation")
+                    silent_training_files = gr.Slider(minimum=0, maximum=10, value=2, step=1, label="Silent training files", interactive=True)
+                    index_algorithm_control = gr.Radio(label="Index Algorithm", choices=["Auto", "Faiss", "KMeans"], value="Auto", interactive=True)
+                    gr.Markdown("MRF HiFi-GAN requires RVC v2 and Pitch Guidance at 32, 40, or 48 kHz. RefineGAN requires RVC v2, 32, 40 or 44.1 kHz and Pitch Guidance. Use a compatible pretrained pair or choose None to train from scratch. Download optional embedders from Other before feature extraction. Use a new Model Name when changing embedders. Steps is an alternative to epochs; Save frequency still counts epochs. Cache data to GPU must be No for Steps.", elem_id="training-options-help")
+                    training_precision = gr.Radio(label="Training Precision", choices=startup_training_precisions,
+                                                  value=startup_training_precision, interactive=manual_training_precision is not None and len(startup_training_precisions) > 1)
+                    training_precision_automatic = gr.Checkbox(label="Automatic training precision",
+                                                              value=manual_training_precision is None)
+                    change_saved_training_precision = gr.Checkbox(label="Allow changing precision for saved training", value=False)
+                    training_precision_status = gr.Markdown(
+                        startup_training_precision + (" (Automatic)" if manual_training_precision is None else " (Manual)")
+                        + (" | BF16 requires native support on every selected CUDA GPU." if "BF16" not in startup_training_precisions else "")
+                    )
+                    spk_id5 = gr.Slider(
+                        minimum=0,
+                        maximum=4,
+                        step=1,
+                        label=i18n("Speaker ID"),
+                        value=0,
                         interactive=True,
+                    )
+                    gr.Markdown("Pitch extraction estimates how high or low the voice sounds. RMVPE is the default and recommended for most cases.", elem_id="pitch-algorithm-help")
+                    with gr.Row():
+                        f0method8 = gr.Radio(
+                            label="Pitch extraction algorithm",
+                            choices=["rmvpe", "swift", "beatrice", "fcpe", "parselmouth", "harvest", "dio", "rmvpe_gpu"],
+                            value="rmvpe",
+                            interactive=True,
+                        )
+                        gpus_rmvpe = gr.Textbox(
+                            label=i18n(
+                                "0-0-2 runs TWO processes on GPU 0 & ONE on GPU 2 (rmvpe_gpu)"
+                            ),
+                            value="%s-%s" % (gpus, gpus),
+                            interactive=True,
+                            visible=False,
+                        )
+                    with gr.Row():
+                        save_epoch10 = gr.Slider(
+                            minimum=1,
+                            maximum=1000,
+                            step=1,
+                            label=i18n("Save frequency"),
+                            value=100,
+                            interactive=True,
+                        )
+                        total_epoch11 = gr.Slider(
+                            minimum=2,
+                            maximum=1000,
+                            step=1,
+                            label=i18n("Total Epochs"),
+                            value=300,
+                            interactive=True,
+                        )
+                        training_total_steps = gr.Slider(minimum=1, maximum=1000000, step=1, label="Total Steps", value=10000, visible=False, interactive=True)
+                        batch_size12 = gr.Slider(
+                            minimum=1,
+                            maximum=64,
+                            step=1,
+                            label=i18n("Batch Size"),
+                            value=default_batch_size,
+                            interactive=True,
+                        )
+                    with gr.Row():
+                        training_target_mode = gr.Radio(label="Training Target", choices=["Epochs", "Steps"], value="Epochs", interactive=True)
+                        if_save_latest13 = gr.Radio(
+                            label=i18n("Save last ckpt as final Model"),
+                            choices=[i18n("是"), i18n("否")],
+                            value=i18n("是"),
+                            interactive=True,
+                        )
+                        if_cache_gpu17 = gr.Radio(
+                            label=i18n("Cache data to GPU"),
+                            choices=[i18n("是"), i18n("否")],
+                            value=i18n("否"),
+                            interactive=True,
+                        )
+                        if_save_every_weights18 = gr.Radio(
+                            label=i18n("Create model at save frequency"),
+                            choices=[i18n("是"), i18n("否")],
+                            value=i18n("否"),
+                            interactive=True,
+                        )
+                    with gr.Group(elem_id="pretrained-picker"):
+                        from ilaria_pretrain_selector import pretrain_choices, AUTO
+                        with gr.Row():
+                            with gr.Column(scale=4, min_width=240):
+                                pretrain_selector = gr.Dropdown(label="Pretrained model (G + D)", choices=pretrain_choices(now_dir, "32k", True, "v2", "HiFi-GAN"), value=AUTO, interactive=True)
+                            with gr.Column(scale=1, min_width=160):
+                                pretrain_refresh = gr.Button("Refresh pretrained list", variant="primary")
+                        pretrain_status = gr.Textbox(label="Pretrained Log", lines=2, max_lines=3, interactive=False)
+                        pretrained_G14 = gr.State(value="")
+                        pretrained_D15 = gr.State(value="")
+                    with gr.Row():
+                        gpus6 = gr.Textbox(
+                            label=i18n("GPU ID's ex: 0-2 Uses GPU's 0 & 2"),
+                            value=gpus,
+                            interactive=True,
+                            visible=F0GPUVisible,
+                        )
+                        gpus16 = gr.Textbox(
+                            label=i18n("Enter cards to be used EX: 0-1"),
+                            value=gpus,
+                            interactive=True,
+                        )
+                    gpu_info9 = gr.Textbox(
+                        label=i18n("GPU Information"),
+                        value=gpu_info,
                         visible=F0GPUVisible,
                     )
-                    gpus16 = gr.Textbox(
-                        label=i18n("Enter cards to be used EX: 0-1"),
-                        value=gpus,
-                        interactive=True,
-                    )
-                gpu_info9 = gr.Textbox(
-                    label=i18n("GPU Information"),
-                    value=gpu_info,
-                    visible=F0GPUVisible,
-                )
-                with gr.Accordion("Dataset checker", open=False, elem_id="dataset-checker"):
-                    gr.Markdown("Check the folder in **Training Settings & Other > Path to Dataset** before Process Data. Reports possible problems; your recordings are not changed.")
-                    with gr.Row():
-                        checker_silence_db = gr.Slider(-70, -20, value=-45, step=1, label="Silence threshold (dBFS)")
-                        checker_silence_seconds = gr.Slider(0.5, 10, value=2, step=0.5, label="Flag silences longer than (seconds)")
-                        checker_volume_db = gr.Slider(3, 18, value=6, step=1, label="Volume difference warning (dB)")
-                    dataset_check_button = gr.Button("Check dataset", variant="primary")
-                    dataset_check_log = gr.Textbox(label="Dataset Check Log", lines=1, max_lines=2, interactive=False)
-                    dataset_check_report = gr.Markdown("", elem_id="dataset-check-report")
-                    dataset_scan = gr.State()
-                    with gr.Row():
-                        dataset_recording = gr.Dropdown(label="Recording to preview", choices=[])
-                        dataset_offset = gr.Number(label="Start time (seconds)", value=0)
-                    dataset_at_gap = gr.Checkbox(label="Start just before the longest silence", value=True)
-                    dataset_listen = gr.Button("Load 12-second preview")
-                    dataset_preview_status = gr.Textbox(label="Preview status", interactive=False)
-                    dataset_preview_audio = gr.Audio(label="Dataset preview", interactive=False)
-                    dataset_listen.click(play_dataset_preview,
-                        [dataset_scan, dataset_recording, dataset_offset, dataset_at_gap],
-                        [dataset_preview_status, dataset_preview_audio], show_progress=False)
-                with gr.Accordion("Training previews", open=False, elem_id="training-previews"):
-                    gr.Markdown("Enable before starting training. Upload one short test clip (up to 30 seconds) and listen to the same conversion at each interval. CPU previews pause training briefly and use Index Ratio 0.")
-                    preview_enabled = gr.Checkbox(label="Generate training previews", value=False)
-                    preview_source = gr.Audio(label="Preview source audio (maximum 30 seconds)", source="upload", type="filepath")
-                    with gr.Row():
-                        preview_every = gr.Slider(1, 100, value=10, step=1, label="Preview every N epochs")
-                        preview_pitch = gr.Slider(-24, 24, value=0, step=1, label="Preview Pitch")
-                        preview_method = gr.Dropdown(["rmvpe", "swift", "beatrice", "fcpe", "parselmouth", "harvest", "crepe"], value="rmvpe", label="Preview Pitch Extraction")
-                    with gr.Row():
-                        preview_history = gr.Dropdown(choices=[], label="Saved preview epoch", interactive=True)
-                        preview_refresh = gr.Button("Refresh previews", variant="primary")
-                    with gr.Row():
-                        preview_log = gr.Textbox(label="Preview Log", value="Training previews are optional. Enable above before starting training.", lines=2, max_lines=4, interactive=False)
-                        preview_audio = gr.Audio(label="Training Preview Audio", interactive=False)
-                with gr.Accordion("Training notifications", open=False, elem_id="training-notifications"):
-                    gr.Markdown("Get a Windows desktop alert and a sound when Train Pth completes or fails. Options are captured when you start training; the browser can be minimized or closed while Ilaria RVC stays running.")
-                    with gr.Row():
-                        notification_desktop = gr.Checkbox(label="Desktop alerts (completion or error)", value=True)
-                        notification_sound = gr.Checkbox(label="Sound alerts (completion or error)", value=True)
-                    notification_test = gr.Button("Test alerts", variant="primary")
-                    notification_test_log = gr.Textbox(label="Notification Test Log", value="Click Test alerts to check the selected options. Windows notification and sound settings also apply.", lines=2, max_lines=3, interactive=False)
-                    notification_test.click(test_training_alerts, [notification_desktop, notification_sound],
-                        [notification_test_log], show_progress=False, api_name="test_training_alerts")
-                with gr.Accordion("Training queue", open=False, elem_id="training-queue"):
-                    gr.Markdown("Set a Model Name, dataset and training options above, then Add current settings. Each job saves its own dataset copy. Start queue runs jobs in order, one model at a time. Keep the backend open.", elem_id="training-queue-help")
-                    queue_auto_prepare = gr.Checkbox(label="Automatically run Process Data, Feature Extraction and Train Index for this job", value=True)
-                    queue_add_button = gr.Button("Add current settings to queue", variant="primary")
-                    with gr.Row():
-                        queue_start_button = gr.Button("Start queue", variant="primary")
-                        queue_pause_button = gr.Button("Pause after current model", variant="secondary")
-                        queue_refresh_button = gr.Button("Refresh queue", variant="secondary")
-                    queue_action_log = gr.Textbox(label="Queue Action Log", lines=2, max_lines=3, interactive=False)
-                    queue_table = gr.Markdown("", elem_id="training-queue-table")
-                    queue_job = gr.Dropdown(label="Select queue job", choices=[], interactive=True)
-                    with gr.Row():
-                        queue_retry_button = gr.Button("Retry selected", variant="secondary")
-                        queue_remove_button = gr.Button("Remove selected job", variant="secondary")
-                    queue_status = gr.Textbox(label="Queue Log", lines=4, max_lines=5, interactive=False)
-                    gr.Markdown("Errors and Stop and save pause the queue. Retry selected keeps the captured settings; saved training resumes at the next epoch. Pause after current model lets that model finish before stopping the queue.")
-                    queue_start_button.click(start_training_queue, [], [queue_action_log], show_progress=False)
-                    queue_pause_button.click(pause_training_queue, [], [queue_action_log], queue=False, show_progress=False)
-                    queue_remove_button.click(remove_queued_training, [queue_job], [queue_action_log], show_progress=False)
-                    queue_retry_button.click(retry_queued_training, [queue_job], [queue_action_log], show_progress=False)
-                    queue_refresh_button.click(refresh_training_queue, [queue_job], [queue_table, queue_status, queue_job], show_progress=False)
-                    queue_job.change(show_selected_queue_job, [queue_job], [queue_table, queue_status], show_progress=False)
-                    queue_add_button.click(add_training_to_queue, [
-                        exp_dir1,
-                        sr2,
-                        if_f0_3,
-                        spk_id5,
-                        save_epoch10,
-                        total_epoch11,
-                        batch_size12,
-                        if_save_latest13,
-                        pretrained_G14,
-                        pretrained_D15,
-                        gpus16,
-                        if_cache_gpu17,
-                        if_save_every_weights18,
-                        version19,
-                        training_precision,
-                        preview_enabled, preview_source, preview_every, preview_pitch, preview_method,
-                        notification_desktop, notification_sound,
-                        trainset_dir4,
-                    training_vocoder, training_embedder, silent_training_files,
-                    training_target_mode, training_total_steps, index_algorithm_control, pretrain_selector,
-                        np7, gpus6, gpus_rmvpe, f0method8, queue_auto_prepare, training_precision_automatic, change_saved_training_precision,
-                    ], [queue_action_log], show_progress=False, api_name="add_training_to_queue")
-            with gr.Column(elem_id="training-workflow"):
+                    with gr.Accordion("Dataset checker", open=False, elem_id="dataset-checker"):
+                        gr.Markdown("Check the folder in **Training Settings & Other > Path to Dataset** before Process Data. Reports possible problems; your recordings are not changed.")
+                        with gr.Row():
+                            checker_silence_db = gr.Slider(-70, -20, value=-45, step=1, label="Silence threshold (dBFS)")
+                            checker_silence_seconds = gr.Slider(0.5, 10, value=2, step=0.5, label="Flag silences longer than (seconds)")
+                            checker_volume_db = gr.Slider(3, 18, value=6, step=1, label="Volume difference warning (dB)")
+                        dataset_check_button = gr.Button("Check dataset", variant="primary")
+                        dataset_check_log = gr.Textbox(label="Dataset Check Log", lines=1, max_lines=2, interactive=False)
+                        dataset_check_report = gr.Markdown("", elem_id="dataset-check-report")
+                        dataset_scan = gr.State()
+                        with gr.Row():
+                            dataset_recording = gr.Dropdown(label="Recording to preview", choices=[])
+                            dataset_offset = gr.Number(label="Start time (seconds)", value=0)
+                        dataset_at_gap = gr.Checkbox(label="Start just before the longest silence", value=True)
+                        dataset_listen = gr.Button("Load 12-second preview")
+                        dataset_preview_status = gr.Textbox(label="Preview status", interactive=False)
+                        dataset_preview_audio = gr.Audio(label="Dataset preview", interactive=False)
+                        dataset_listen.click(play_dataset_preview,
+                            [dataset_scan, dataset_recording, dataset_offset, dataset_at_gap],
+                            [dataset_preview_status, dataset_preview_audio], show_progress=False)
+                    with gr.Accordion("Training previews", open=False, elem_id="training-previews"):
+                        gr.Markdown("Enable before starting training. Upload one short test clip (up to 30 seconds) and listen to the same conversion at each interval. CPU previews pause training briefly and use Index Ratio 0.")
+                        preview_enabled = gr.Checkbox(label="Generate training previews", value=False)
+                        preview_source = gr.Audio(label="Preview source audio (maximum 30 seconds)", source="upload", type="filepath")
+                        with gr.Row():
+                            preview_every = gr.Slider(1, 100, value=10, step=1, label="Preview every N epochs")
+                            preview_pitch = gr.Slider(-24, 24, value=0, step=1, label="Preview Pitch")
+                            preview_method = gr.Dropdown(["rmvpe", "swift", "beatrice", "fcpe", "parselmouth", "harvest", "crepe"], value="rmvpe", label="Preview Pitch Extraction")
+                        with gr.Row():
+                            preview_history = gr.Dropdown(choices=[], label="Saved preview epoch", interactive=True)
+                            preview_refresh = gr.Button("Refresh previews", variant="primary")
+                        with gr.Row():
+                            preview_log = gr.Textbox(label="Preview Log", value="Training previews are optional. Enable above before starting training.", lines=2, max_lines=4, interactive=False)
+                            preview_audio = gr.Audio(label="Training Preview Audio", interactive=False)
+                    with gr.Accordion("Training notifications", open=False, elem_id="training-notifications"):
+                        gr.Markdown("Get a Windows desktop alert and a sound when Train Pth completes or fails. Options are captured when you start training; the browser can be minimized or closed while Ilaria RVC stays running.")
+                        with gr.Row():
+                            notification_desktop = gr.Checkbox(label="Desktop alerts (completion or error)", value=True)
+                            notification_sound = gr.Checkbox(label="Sound alerts (completion or error)", value=True)
+                        notification_test = gr.Button("Test alerts", variant="primary")
+                        notification_test_log = gr.Textbox(label="Notification Test Log", value="Click Test alerts to check the selected options. Windows notification and sound settings also apply.", lines=2, max_lines=3, interactive=False)
+                        notification_test.click(test_training_alerts, [notification_desktop, notification_sound],
+                            [notification_test_log], show_progress=False, api_name="test_training_alerts")
+                    with gr.Accordion("Training queue", open=False, elem_id="training-queue"):
+                        gr.Markdown("Set a Model Name, dataset and training options above, then Add current settings. Each job saves its own dataset copy. Start queue runs jobs in order, one model at a time. Keep the backend open.", elem_id="training-queue-help")
+                        queue_auto_prepare = gr.Checkbox(label="Automatically run Process Data, Feature Extraction and Train Index for this job", value=True)
+                        queue_add_button = gr.Button("Add current settings to queue", variant="primary")
+                        with gr.Row():
+                            queue_start_button = gr.Button("Start queue", variant="primary")
+                            queue_pause_button = gr.Button("Pause after current model", variant="secondary")
+                            queue_refresh_button = gr.Button("Refresh queue", variant="secondary")
+                        queue_action_log = gr.Textbox(label="Queue Action Log", lines=2, max_lines=3, interactive=False)
+                        queue_table = gr.Markdown("", elem_id="training-queue-table")
+                        queue_job = gr.Dropdown(label="Select queue job", choices=[], interactive=True)
+                        with gr.Row():
+                            queue_retry_button = gr.Button("Retry selected", variant="secondary")
+                            queue_remove_button = gr.Button("Remove selected job", variant="secondary")
+                        queue_status = gr.Textbox(label="Queue Log", lines=4, max_lines=5, interactive=False)
+                        gr.Markdown("Errors and Stop and save pause the queue. Retry selected keeps the captured settings; saved training resumes at the next epoch. Pause after current model lets that model finish before stopping the queue.")
+                        queue_start_button.click(start_training_queue, [], [queue_action_log], show_progress=False)
+                        queue_pause_button.click(pause_training_queue, [], [queue_action_log], queue=False, show_progress=False)
+                        queue_remove_button.click(remove_queued_training, [queue_job], [queue_action_log], show_progress=False)
+                        queue_retry_button.click(retry_queued_training, [queue_job], [queue_action_log], show_progress=False)
+                        queue_refresh_button.click(refresh_training_queue, [queue_job], [queue_table, queue_status, queue_job], show_progress=False)
+                        queue_job.change(show_selected_queue_job, [queue_job], [queue_table, queue_status], show_progress=False)
+                        queue_add_button.click(add_training_to_queue, [
+                            exp_dir1,
+                            sr2,
+                            if_f0_3,
+                            spk_id5,
+                            save_epoch10,
+                            total_epoch11,
+                            batch_size12,
+                            if_save_latest13,
+                            pretrained_G14,
+                            pretrained_D15,
+                            gpus16,
+                            if_cache_gpu17,
+                            if_save_every_weights18,
+                            version19,
+                            training_precision,
+                            preview_enabled, preview_source, preview_every, preview_pitch, preview_method,
+                            notification_desktop, notification_sound,
+                            trainset_dir4,
+                        training_vocoder, training_embedder, silent_training_files,
+                        training_target_mode, training_total_steps, index_algorithm_control, pretrain_selector,
+                            np7, gpus6, gpus_rmvpe, f0method8, queue_auto_prepare, training_precision_automatic, change_saved_training_precision,
+                        ], [queue_action_log], show_progress=False, api_name="add_training_to_queue")
+            with gr.Column(elem_id="training-workflow") as classic_workflow:
                 with gr.Row(elem_id="preprocess-step"):
                     with gr.Column(scale=1, min_width=240):
                         but1 = gr.Button('1. Process Data', variant="primary")
@@ -3558,6 +3603,9 @@ with gr.Blocks(title="♡  ILARIA RVC ♡", css=ILARIARVC_CSS, analytics_enabled
 
             training_precision.change(store_manual_precision, [training_precision_automatic, training_precision],
                                       [training_precision_status], queue=False, show_progress=False)
+            sr2.change(lambda rate: [gr.update(visible=rate == "22k"), gr.update(visible=rate != "22k"),
+                                     gr.update(visible=rate != "22k")], sr2,
+                       [rp_panel, classic_settings, classic_workflow], queue=False, show_progress=False)
             training_state_inputs = [version19, training_vocoder, sr2, if_f0_3,
                 training_embedder, training_target_mode, if_cache_gpu17, training_precision,
                 pretrain_selector, pretrained_G14, pretrained_D15, f0method8, preview_enabled]

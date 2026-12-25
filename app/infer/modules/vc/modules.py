@@ -134,6 +134,16 @@ class VC:
                 and isinstance(checkpoint.get("weight"), dict)
                 and "emb_g.weight" in checkpoint["weight"]):
             raise ValueError("This file is missing the voice configuration or weights required for RVC Inference. Use the original RVC voice export.")
+        if checkpoint["config"][-1] == 22000 or checkpoint.get("sr") in (22000,"22000","22k"):
+            from ilaria_redpanda import generator
+            import copy
+            model = generator(checkpoint).to(self.config.device)
+            cfg = copy.copy(self.config)
+            cfg.is_half = False
+            self.pipeline = Pipeline(22000, cfg)
+            self.cpt, self.net_g = checkpoint, model
+            self.tgt_sr, self.if_f0, self.version = 22000, 1, "v2"
+            return
         self.cpt = checkpoint
         self.tgt_sr = self.cpt["config"][-1]
         self.cpt["config"][-3] = self.cpt["weight"]["emb_g.weight"].shape[0]  # n_spk
@@ -169,6 +179,15 @@ class VC:
         embedder = selected or self.cpt.get("embedder_model") or "contentvec"
         if not isinstance(embedder, str):
             raise ValueError("Choose an Embedder Model in Inference.")
+        if self.cpt and self.cpt.get("config", [None])[-1] == 22000:
+            from ilaria_redpanda import Features
+            if embedder != self.cpt["embedder_model"]:
+                raise ValueError("Select the original Redpanda embedder or Auto.")
+            key = "redpanda22:" + embedder
+            if self.hubert_model is None or self._loaded_embedder != key:
+                self.hubert_model = Features(embedder, self.config.device)
+                self._loaded_embedder = key
+            return embedder
         if self.hubert_model is None or self._loaded_embedder != embedder:
             from ilaria_embedders import load_inference_embedder
 
